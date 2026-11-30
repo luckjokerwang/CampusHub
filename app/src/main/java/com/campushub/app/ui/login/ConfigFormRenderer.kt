@@ -2,8 +2,6 @@ package com.campushub.app.ui.login
 
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +37,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.campushub.app.core.permission.CampusPermission
 import com.campushub.app.core.plugin.ConfigField
 import com.campushub.app.core.plugin.ConfigFieldType
 import com.campushub.app.core.plugin.ConfigGroup
@@ -53,6 +52,7 @@ import com.campushub.app.ui.components.ListGroup
 import com.campushub.app.ui.components.ListRow
 import com.campushub.app.ui.components.ListRowDivider
 import com.campushub.app.ui.components.clickableNoIndication
+import com.campushub.app.ui.components.rememberPermissionRequester
 import com.campushub.app.ui.theme.CampusTheme
 import com.campushub.app.ui.theme.CampusTokens
 import kotlinx.coroutines.launch
@@ -88,7 +88,6 @@ fun ConfigFormRenderer(
     var searchLoading by remember { mutableStateOf(false) }
     var searchOptions by remember { mutableStateOf<List<ConfigOption>>(emptyList()) }
     var searchMessage by remember { mutableStateOf<String?>(null) }
-    var pendingScanField by remember { mutableStateOf<ConfigField?>(null) }
 
     fun runSearch(field: ConfigField, query: String) {
         scope.launch {
@@ -113,35 +112,26 @@ fun ConfigFormRenderer(
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted ->
-        val field = pendingScanField
-        pendingScanField = null
-        if (field != null) {
-            if (granted.isNotEmpty() && granted.values.all { it }) {
-                searchField = field
-                searchQuery = ""
-                runSearch(field, "")
-            } else {
-                searchMessage = "需要蓝牙权限才能扫描水表"
-                searchField = field
-                searchOptions = emptyList()
-            }
-        }
-    }
+    val permissionRequester = rememberPermissionRequester()
 
     fun startScan(field: ConfigField) {
         val missing = field.requiredPermissions.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) {
+        val begin = {
             searchField = field
             searchQuery = ""
             runSearch(field, "")
+        }
+        if (missing.isEmpty()) {
+            begin()
         } else {
-            pendingScanField = field
-            permissionLauncher.launch(missing.toTypedArray())
+            permissionRequester.request(
+                title = "需要蓝牙权限",
+                rationale = "扫描并连接附近的蓝牙水表需要「附近设备」权限，仅在选择设备时使用。",
+                permissions = listOf(CampusPermission.BLUETOOTH),
+                onGranted = begin
+            )
         }
     }
 
@@ -322,28 +312,18 @@ fun ConfigFormRenderer(
 
     // 下拉（静态选项）
     selectField?.let { field ->
-        AlertDialog(
-            onDismissRequest = { selectField = null },
-            title = { Text(field.label) },
-            text = {
-                Column {
-                    field.options.forEach { option ->
-                        ListRow(
-                            title = option.label,
-                            onClick = {
-                                onChange(field.key, option.value)
-                                onChange("${field.key}.label", option.label)
-                                selectField = null
-                            }
-                        )
-                    }
-                }
+        val currentValue = values[field.key].orEmpty()
+        com.campushub.app.ui.components.CampusSingleChoiceDialog(
+            title = field.label,
+            options = field.options,
+            selected = field.options.firstOrNull { it.value == currentValue },
+            labelOf = { it.label },
+            onSelect = { option ->
+                onChange(field.key, option.value)
+                onChange("${field.key}.label", option.label)
+                selectField = null
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { selectField = null }) { Text("取消") }
-            },
-            containerColor = palette.surface
+            onDismiss = { selectField = null }
         )
     }
 

@@ -58,7 +58,12 @@ data class ChartBar(val label: String, val value: Double, val highlighted: Boole
 
 sealed interface DetailSection {
     data class Kpi(val items: List<KpiItem>, val highlight: KpiHighlight? = null) : DetailSection
-    data class Chart(val title: String, val summary: String?, val bars: List<ChartBar>) : DetailSection
+    data class Chart(
+        val title: String,
+        val summary: String?,
+        val bars: List<ChartBar>,
+        val unit: String? = null
+    ) : DetailSection
     data class Records(val title: String?, val rows: List<RowItem>, val emptyText: String) : DetailSection
     data class Form(
         val title: String?,

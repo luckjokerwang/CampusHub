@@ -26,6 +26,7 @@ class SecureStorage private constructor(private val context: Context) {
     @Volatile
     private var cachedMasterKey: MasterKey? = null
     private val prefCache = ConcurrentHashMap<String, SharedPreferences>()
+    private val pluginStorageCache = ConcurrentHashMap<String, PluginStorage>()
 
     private fun getOrCreateMasterKey(): MasterKey {
         cachedMasterKey?.let { return it }
@@ -40,17 +41,22 @@ class SecureStorage private constructor(private val context: Context) {
             .build()
 
     /**
-     * 获取指定插件命名空间下的安全存储接口
+     * 获取指定插件命名空间下的安全存储接口（惰性打开底层加密存储，不阻塞调用线程初始化 KeyStore）。
      */
     fun forPlugin(pluginId: String): PluginStorage {
         val safeNamespace = pluginId.replace(Regex("[^a-zA-Z0-9_]"), "_")
-        prefCache[safeNamespace]?.let { return PluginStorage(it) }
-        val prefs = synchronized(storageLock) {
+        return pluginStorageCache.computeIfAbsent(safeNamespace) {
+            PluginStorage { getOrCreatePrefs(safeNamespace) }
+        }
+    }
+
+    private fun getOrCreatePrefs(safeNamespace: String): SharedPreferences {
+        prefCache[safeNamespace]?.let { return it }
+        return synchronized(storageLock) {
             prefCache[safeNamespace] ?: createEncryptedPrefsLocked(safeNamespace).also {
                 prefCache[safeNamespace] = it
             }
         }
-        return PluginStorage(prefs)
     }
 
     /**
@@ -60,6 +66,7 @@ class SecureStorage private constructor(private val context: Context) {
         val safeNamespace = pluginId.replace(Regex("[^a-zA-Z0-9_]"), "_")
         val fileName = "campushub_sec_${safeNamespace}.pref"
         synchronized(storageLock) {
+            pluginStorageCache[safeNamespace]?.invalidateCache()
             prefCache.remove(safeNamespace)?.edit()?.clear()?.apply()
             deletePrefsFiles(fileName)
         }
@@ -105,6 +112,7 @@ class SecureStorage private constructor(private val context: Context) {
     private fun resetMasterKeyAliasLocked() {
         cachedMasterKey = null
         prefCache.clear()
+        pluginStorageCache.values.forEach(PluginStorage::invalidateCache)
         runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             if (ks.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
@@ -141,33 +149,64 @@ internal fun isRecoverableCryptoError(error: Throwable): Boolean =
     }
 
 /**
- * 单个插件专属的隔离存储门面
+ * 单个插件专属的隔离存储门面（带内存写穿缓存与惰性底层 prefs 打开）。
  */
-class PluginStorage internal constructor(private val prefs: SharedPreferences) : StorageBridge {
+class PluginStorage internal constructor(private val prefsProvider: () -> SharedPreferences) : StorageBridge {
+
+    internal constructor(prefs: SharedPreferences) : this({ prefs })
+
+    private val itemCache = ConcurrentHashMap<String, Any>()
+    @Volatile
+    private var allSnapshot: Map<String, String>? = null
 
     override fun getItem(key: String): String? {
-        return prefs.getString(key, null)
+        val cached = itemCache[key]
+        if (cached != null) {
+            return if (cached === NULL_SENTINEL) null else cached as String
+        }
+        val value = prefsProvider().getString(key, null)
+        itemCache[key] = value ?: NULL_SENTINEL
+        return value
     }
 
     override fun setItem(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        itemCache[key] = value
+        allSnapshot = null
+        prefsProvider().edit().putString(key, value).apply()
     }
 
     override fun removeItem(key: String) {
-        prefs.edit().remove(key).apply()
+        itemCache[key] = NULL_SENTINEL
+        allSnapshot = null
+        prefsProvider().edit().remove(key).apply()
     }
 
     override fun clear() {
-        prefs.edit().clear().apply()
+        itemCache.clear()
+        allSnapshot = null
+        prefsProvider().edit().clear().apply()
     }
 
     override fun getAll(): Map<String, String> {
+        allSnapshot?.let { return it }
         val result = mutableMapOf<String, String>()
-        for ((k, v) in prefs.all) {
+        for ((k, v) in prefsProvider().all) {
             if (v is String) {
                 result[k] = v
+                itemCache[k] = v
             }
         }
-        return result
+        val frozen = result.toMap()
+        allSnapshot = frozen
+        return frozen
+    }
+
+    internal fun invalidateCache() {
+        itemCache.clear()
+        allSnapshot = null
+    }
+
+    private companion object {
+        val NULL_SENTINEL = Any()
     }
 }

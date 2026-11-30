@@ -8,21 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -74,23 +64,28 @@ fun GenericCapsuleNavBar(
     fraction: Float? = null,
     accentColor: Color = CampusTheme.palette.water,
     accentSoftColor: Color = CampusTheme.palette.waterSoft,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fractionProvider: (() -> Float)? = null
 ) {
     val palette = CampusTheme.palette
     val count = items.size.coerceAtLeast(1)
 
-    // 滑块位置浮点数（优先跟随实时滑动分数，否则跟随选中的下标平滑弹簧滑行）
+    // 滑块位置浮点数（优先通过 fractionProvider 在 Draw 阶段延迟读取，否则平滑弹簧滑行）
     val targetIndex = (fraction ?: selectedIndex.toFloat()).coerceIn(0f, (count - 1).toFloat())
-    val animatedIndex by animateFloatAsState(
-        targetValue = targetIndex,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "navIndicator"
-    )
+    val animatedIndexState = if (fractionProvider == null) {
+        animateFloatAsState(
+            targetValue = targetIndex,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "navIndicator"
+        )
+    } else {
+        null
+    }
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
@@ -105,15 +100,19 @@ fun GenericCapsuleNavBar(
             )
             .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
-        val availableWidth = maxWidth
-        val itemWidth = availableWidth / count
-
         // 1. 底层：顺滑滑动的背景指示胶囊（Sliding Indicator Pill）
         Box(
             modifier = Modifier
-                .offset(x = itemWidth * animatedIndex)
-                .width(itemWidth)
+                .fillMaxWidth(1f / count)
                 .fillMaxHeight()
+                .graphicsLayer {
+                    val pos = if (fractionProvider != null) {
+                        fractionProvider().coerceIn(0f, (count - 1).toFloat())
+                    } else {
+                        animatedIndexState?.value ?: selectedIndex.toFloat()
+                    }
+                    translationX = size.width * pos
+                }
                 .background(accentSoftColor, CampusTokens.Shapes.medium)
         )
 
@@ -181,7 +180,8 @@ fun CapsuleNavBar(
     selected: CampusTab,
     onSelect: (CampusTab) -> Unit,
     fraction: Float? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fractionProvider: (() -> Float)? = null
 ) {
     val items = remember {
         CampusTab.entries.map {
@@ -193,6 +193,7 @@ fun CapsuleNavBar(
         selectedIndex = selected.ordinal,
         onSelect = { onSelect(CampusTab.entries[it]) },
         fraction = fraction,
-        modifier = modifier
+        modifier = modifier,
+        fractionProvider = fractionProvider
     )
 }

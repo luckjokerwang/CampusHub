@@ -78,9 +78,41 @@ fun DetailSectionContent(
 ) {
     when (section) {
         is DetailSection.Kpi -> KpiSection(section.items, section.highlight, accent, modifier)
-        is DetailSection.Chart -> ChartSection(section.title, section.summary, section.bars, accent, modifier)
+        is DetailSection.Chart -> ChartSection(
+            title = section.title,
+            summary = section.summary,
+            bars = section.bars,
+            unit = section.unit,
+            accent = accent,
+            modifier = modifier
+        )
         is DetailSection.Records -> RecordsSection(section, accent, onCommand, modifier)
         is DetailSection.Form -> FormSection(section, onFormChange, modifier)
+    }
+}
+
+internal fun formatChartBarSummary(label: String, value: Double, unit: String?): String {
+    val valueText = when {
+        unit == "ml" -> {
+            val ml = value.toInt()
+            if (ml >= 1000) {
+                String.format(Locale.getDefault(), "%.2f L", ml / 1000.0)
+            } else {
+                "$ml ml"
+            }
+        }
+        !unit.isNullOrBlank() -> "${formatChartNumber(value)} $unit"
+        else -> formatChartNumber(value)
+    }
+    return "$label · $valueText"
+}
+
+private fun formatChartNumber(value: Double): String {
+    val rounded = value.toLong()
+    return if (kotlin.math.abs(value - rounded) < 1e-6) {
+        rounded.toString()
+    } else {
+        String.format(Locale.getDefault(), "%.2f", value)
     }
 }
 
@@ -210,6 +242,7 @@ private fun ChartSection(
     title: String,
     summary: String?,
     bars: List<ChartBar>,
+    unit: String?,
     accent: PluginAccent,
     modifier: Modifier = Modifier
 ) {
@@ -219,13 +252,7 @@ private fun ChartSection(
 
     val selectedBar = bars.getOrNull(selectedIndex)
     val displaySummary = if (selectedBar != null) {
-        val ml = selectedBar.value.toInt()
-        val litersText = if (ml >= 1000) {
-            String.format(Locale.getDefault(), "%.2f L", ml / 1000.0)
-        } else {
-            "${ml} ml"
-        }
-        "${selectedBar.label} · $litersText"
+        formatChartBarSummary(selectedBar.label, selectedBar.value, unit)
     } else {
         summary
     }
@@ -393,71 +420,41 @@ private fun RecordsSection(
 
     // 行内动作菜单
     actionRow?.let { row ->
-        ModalBottomSheet(
-            onDismissRequest = { actionRow = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = palette.surface
-        ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = row.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.ink,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                row.actions.forEach { action ->
-                    ListRow(
-                        title = action.label,
-                        onClick = {
-                            actionRow = null
-                            run(row, action)
-                        }
-                    )
-                }
-            }
-        }
+        com.campushub.app.ui.components.CampusOptionSheet(
+            title = row.title,
+            items = row.actions,
+            itemTitle = { it.label },
+            onSelect = { action ->
+                actionRow = null
+                run(row, action)
+            },
+            onDismiss = { actionRow = null }
+        )
     }
 
     promptAction?.let { (row, action) ->
-        AlertDialog(
-            onDismissRequest = { promptAction = null },
-            title = { Text(action.prompt ?: action.label) },
-            text = {
-                CampusField(
-                    value = promptValue,
-                    onValueChange = { promptValue = it },
-                    label = action.prompt ?: action.label
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val input = promptValue.trim()
-                    promptAction = null
-                    if (input.isNotEmpty()) onCommand(action.id, row.id, input)
-                }) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { promptAction = null }) { Text("取消") }
-            },
-            containerColor = palette.surface
+        com.campushub.app.ui.components.CampusTextInputDialog(
+            title = action.prompt ?: action.label,
+            label = action.prompt ?: action.label,
+            initialValue = promptValue,
+            onDismiss = { promptAction = null },
+            onConfirm = { rawInput ->
+                val input = rawInput.trim()
+                promptAction = null
+                if (input.isNotEmpty()) onCommand(action.id, row.id, input)
+            }
         )
     }
 
     confirmAction?.let { (row, action) ->
-        AlertDialog(
-            onDismissRequest = { confirmAction = null },
-            title = { Text("确认${action.label}") },
-            text = { Text("${action.label}「${row.title}」？此操作不可撤销。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmAction = null
-                    onCommand(action.id, row.id, null)
-                }) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmAction = null }) { Text("取消") }
-            },
-            containerColor = palette.surface
+        com.campushub.app.ui.components.CampusConfirmDialog(
+            title = "确认${action.label}",
+            message = "${action.label}「${row.title}」？此操作不可撤销。",
+            onDismiss = { confirmAction = null },
+            onConfirm = {
+                confirmAction = null
+                onCommand(action.id, row.id, null)
+            }
         )
     }
 }
@@ -521,45 +518,16 @@ private fun FormSection(
 
     activeSelectField?.let { field ->
         val currentValue = section.values[field.key].orEmpty()
-        AlertDialog(
-            onDismissRequest = { activeSelectField = null },
-            title = { Text(field.label) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    field.options.forEach { option ->
-                        val selected = option.value == currentValue
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickableNoIndication {
-                                    activeSelectField = null
-                                    onFormChange(field.key, option.value)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) palette.water else palette.ink,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (selected) {
-                                Text(
-                                    text = "✓",
-                                    color = palette.water,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
+        com.campushub.app.ui.components.CampusSingleChoiceDialog(
+            title = field.label,
+            options = field.options,
+            selected = field.options.firstOrNull { it.value == currentValue },
+            labelOf = { it.label },
+            onSelect = { option ->
+                activeSelectField = null
+                onFormChange(field.key, option.value)
             },
-            confirmButton = {
-                TextButton(onClick = { activeSelectField = null }) { Text("取消") }
-            },
-            containerColor = palette.surface
+            onDismiss = { activeSelectField = null }
         )
     }
 }

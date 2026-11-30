@@ -28,9 +28,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -41,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campushub.app.core.plugin.BentoCardSize
@@ -111,7 +116,7 @@ fun GlanceCard(
         durationMillis = CampusTokens.Motion.stateTintMs.toInt(),
         easing = FastOutSlowInEasing
     )
-    val tintTop by animateColorAsState(
+    val tintTopState = animateColorAsState(
         targetValue = when (model.state) {
             CardState.RUNNING -> spec.accent.soft().copy(alpha = 0.55f)
             CardState.ERROR -> palette.dangerSoft
@@ -121,7 +126,7 @@ fun GlanceCard(
         animationSpec = tintSpec,
         label = "glanceTintTop"
     )
-    val tintBottom by animateColorAsState(
+    val tintBottomState = animateColorAsState(
         targetValue = when (model.state) {
             CardState.RUNNING -> palette.surface
             CardState.ERROR -> palette.dangerSoft
@@ -130,7 +135,6 @@ fun GlanceCard(
         animationSpec = tintSpec,
         label = "glanceTintBottom"
     )
-    val containerBrush = Brush.verticalGradient(listOf(tintTop, tintBottom))
     val borderModifier = when {
         model.state == CardState.RUNNING -> Modifier.runningBand(spec.accent.color())
         model.state == CardState.ERROR -> Modifier.border(1.dp, palette.danger, CampusTokens.Shapes.medium)
@@ -140,7 +144,15 @@ fun GlanceCard(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(containerBrush, CampusTokens.Shapes.medium)
+            .drawBehind {
+                val radius = 16.dp.toPx()
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(tintTopState.value, tintBottomState.value)
+                    ),
+                    cornerRadius = CornerRadius(radius, radius)
+                )
+            }
             .then(borderModifier)
 
     ) {
@@ -238,15 +250,10 @@ fun GlanceCard(
 
             // ---- 读数行
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = animatedReadout(model.readout),
+                AnimatedReadoutText(
+                    raw = model.readout,
                     color = accent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (size == BentoCardSize.COMPACT_1X1) 20.sp else if (largeFont) 22.sp else 26.sp,
-                    maxLines = 1,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontFeatureSettings = "tnum"
-                    )
+                    fontSize = if (size == BentoCardSize.COMPACT_1X1) 20.sp else if (largeFont) 22.sp else 26.sp
                 )
                 if (!model.readoutUnit.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(3.dp))
@@ -349,69 +356,47 @@ fun GlanceCard(
     // 头部下拉：直接列出全部水机，点哪个切哪个
     val switcher = model.switcher
     if (switcher != null && switcherOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { switcherOpen = false },
-            containerColor = palette.surface
-        ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = switcher.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.ink,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                switcher.options.forEach { option ->
-                    ListRow(
-                        title = option.label,
-                        subtitle = if (option.selected) "当前使用" else null,
-                        onClick = {
-                            switcherOpen = false
-                            if (!option.selected) {
-                                onTarget(GlanceTarget.Command(switcher.commandId, option.id))
-                            }
-                        }
-                    ) {
-                        if (option.selected) {
-                            StatusChip(text = "当前", tone = ChipTone.TINT, accent = spec.accent)
-                        }
-                    }
+        com.campushub.app.ui.components.CampusOptionSheet(
+            title = switcher.title,
+            items = switcher.options,
+            itemTitle = { it.label },
+            itemSubtitle = { if (it.selected) "当前使用" else null },
+            itemTrailing = { option ->
+                if (option.selected) {
+                    StatusChip(text = "当前", tone = ChipTone.TINT, accent = spec.accent)
                 }
-            }
-        }
+            },
+            onSelect = { option ->
+                switcherOpen = false
+                if (!option.selected) {
+                    onTarget(GlanceTarget.Command(switcher.commandId, option.id))
+                }
+            },
+            onDismiss = { switcherOpen = false }
+        )
     }
 
     // 状态 chip 单选（如「启动延时秒数」）：点 chip 直接弹出，选中即回传命令
     val chipPicker = model.chipPicker
     if (chipPicker != null && chipPickerOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { chipPickerOpen = false },
-            containerColor = palette.surface
-        ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = chipPicker.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.ink,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                chipPicker.options.forEach { option ->
-                    ListRow(
-                        title = option.label,
-                        subtitle = if (option.selected) "当前" else null,
-                        onClick = {
-                            chipPickerOpen = false
-                            if (!option.selected) {
-                                onTarget(GlanceTarget.Command(chipPicker.commandId, option.id))
-                            }
-                        }
-                    ) {
-                        if (option.selected) {
-                            StatusChip(text = "当前", tone = ChipTone.TINT, accent = spec.accent)
-                        }
-                    }
+        com.campushub.app.ui.components.CampusOptionSheet(
+            title = chipPicker.title,
+            items = chipPicker.options,
+            itemTitle = { it.label },
+            itemSubtitle = { if (it.selected) "当前" else null },
+            itemTrailing = { option ->
+                if (option.selected) {
+                    StatusChip(text = "当前", tone = ChipTone.TINT, accent = spec.accent)
                 }
-            }
-        }
+            },
+            onSelect = { option ->
+                chipPickerOpen = false
+                if (!option.selected) {
+                    onTarget(GlanceTarget.Command(chipPicker.commandId, option.id))
+                }
+            },
+            onDismiss = { chipPickerOpen = false }
+        )
     }
 }
 
@@ -466,7 +451,7 @@ private fun ProgressBar(progress: Float, color: Color) {
 @Composable
 private fun Modifier.runningBand(accent: Color): Modifier {
     val transition = rememberInfiniteTransition(label = "runningBand")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -474,51 +459,75 @@ private fun Modifier.runningBand(accent: Color): Modifier {
         ),
         label = "runningBandPhase"
     )
-    return drawWithContent {
-        drawContent()
+    return drawWithCache {
         val strokeWidth = 3.dp.toPx()
+        val outerStroke = Stroke(width = 9.dp.toPx())
+        val innerStroke = Stroke(width = strokeWidth)
         val corner = CornerRadius(16.dp.toPx())
-
-        // 1) 外发光：更宽的淡环，让流动感在浅色背景上也看得出来
-        drawRoundRect(
-            color = accent.copy(alpha = 0.16f),
-            style = Stroke(width = 9.dp.toPx()),
-            cornerRadius = corner
+        val outerGlowColor = accent.copy(alpha = 0.16f)
+        val baseRingColor = accent.copy(alpha = 0.30f)
+        val gradientColors = listOf(
+            accent.copy(alpha = 0f),
+            accent.copy(alpha = 0.35f),
+            accent,
+            accent,
+            Color.White,
+            accent,
+            accent,
+            accent.copy(alpha = 0.35f),
+            accent.copy(alpha = 0f)
         )
-        // 2) 静态底环
-        drawRoundRect(
-            color = accent.copy(alpha = 0.30f),
-            style = Stroke(width = strokeWidth),
-            cornerRadius = corner
-        )
-
-        // 3) 沿中心旋转的线性渐变：光带随角度扫过整圈，几何保持不动
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = hypot(size.width, size.height) / 2f
-        val dx = cos(phase) * radius
-        val dy = sin(phase) * radius
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                // 与设计 `#2E86C1 → #FFF → #2E86C1` 一致：高光带更宽、更实，扫过时明显可见
-                colors = listOf(
-                    accent.copy(alpha = 0f),
-                    accent.copy(alpha = 0.35f),
-                    accent,
-                    accent,
-                    Color.White,
-                    accent,
-                    accent,
-                    accent.copy(alpha = 0.35f),
-                    accent.copy(alpha = 0f)
+
+        onDrawWithContent {
+            drawContent()
+            // 1) 外发光：更宽的淡环，让流动感在浅色背景上也看得出来
+            drawRoundRect(
+                color = outerGlowColor,
+                style = outerStroke,
+                cornerRadius = corner
+            )
+            // 2) 静态底环
+            drawRoundRect(
+                color = baseRingColor,
+                style = innerStroke,
+                cornerRadius = corner
+            )
+            // 3) 沿中心旋转的线性渐变：光带随角度扫过整圈，几何保持不动
+            val phase = phaseState.value
+            val dx = cos(phase) * radius
+            val dy = sin(phase) * radius
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = gradientColors,
+                    start = Offset(cx - dx, cy - dy),
+                    end = Offset(cx + dx, cy + dy)
                 ),
-                start = Offset(cx - dx, cy - dy),
-                end = Offset(cx + dx, cy + dy)
-            ),
-            style = Stroke(width = strokeWidth),
-            cornerRadius = corner
-        )
+                style = innerStroke,
+                cornerRadius = corner
+            )
+        }
     }
+}
+
+@Composable
+private fun AnimatedReadoutText(
+    raw: String?,
+    color: Color,
+    fontSize: TextUnit
+) {
+    Text(
+        text = animatedReadout(raw),
+        color = color,
+        fontWeight = FontWeight.Bold,
+        fontSize = fontSize,
+        maxLines = 1,
+        style = MaterialTheme.typography.headlineSmall.copy(
+            fontFeatureSettings = "tnum"
+        )
+    )
 }
 
 /**

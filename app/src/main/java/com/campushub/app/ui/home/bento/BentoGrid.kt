@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,17 +92,6 @@ import com.campushub.app.ui.theme.CampusTheme
 import com.campushub.app.ui.theme.CampusTokens
 import com.campushub.app.ui.theme.CampusSurfaces.cardDepth
 
-/**
- * 便当盒网格单元：2 列 × N 行，支持 1×1 / 2×1(横) / 1×2(竖) / 2×2 四档跨度。
- */
-private data class BentoCell(
-    val entry: CardLayoutEntry,
-    val row: Int,
-    val col: Int,
-    val colSpan: Int,
-    val rowSpan: Int
-)
-
 /** 拖拽缩放时的实时预览尺寸与位移（像素）。 */
 private data class BentoResizePreview(
     val cardId: String,
@@ -111,167 +101,21 @@ private data class BentoResizePreview(
     val offsetY: Int = 0
 )
 
-/** 卡片边缘的缩放手柄方位。 */
-private enum class ResizeHandle {
-    TOP, BOTTOM, START, END;
-
-    val isHorizontal: Boolean get() = this == START || this == END
-    val growSign: Float get() = if (this == TOP || this == START) -1f else 1f
-    val alignment: Alignment get() = when (this) {
-        TOP -> Alignment.TopCenter
-        BOTTOM -> Alignment.BottomCenter
-        START -> Alignment.CenterStart
-        END -> Alignment.CenterEnd
-    }
-    val description: String get() = when (this) {
-        TOP -> "向上拉伸或收缩"
-        BOTTOM -> "向下拉伸或收缩"
-        START -> "向左拉伸或收缩"
-        END -> "向右拉伸或收缩"
-    }
-}
-
-/**
- * 贪心装箱：按顺序在 2 列网格中寻找第一个可容纳的槽位。
- * 横跨(2×1)与竖跨(1×2)共同参与占位，因此不会出现重叠或空洞。
- *
- * 算法来自旧 `BentoWidgetGrid`（已验证），此处只把输入从 `BentoCardItem` 换成
- * [CardLayoutEntry]：布局只关心 id 与尺寸。
- */
-private fun layoutBentoGrid(cards: List<CardLayoutEntry>): List<BentoCell> {
-    val occupied = mutableListOf<BooleanArray>()
-
-    fun ensure(rows: Int) {
-        while (occupied.size < rows) occupied.add(BooleanArray(2))
+private val ResizeHandle.alignment: Alignment
+    get() = when (this) {
+        ResizeHandle.TOP -> Alignment.TopCenter
+        ResizeHandle.BOTTOM -> Alignment.BottomCenter
+        ResizeHandle.START -> Alignment.CenterStart
+        ResizeHandle.END -> Alignment.CenterEnd
     }
 
-    fun fits(row: Int, col: Int, cs: Int, rs: Int): Boolean {
-        if (col + cs > 2) return false
-        ensure(row + rs)
-        for (r in row until row + rs) {
-            for (c in col until col + cs) {
-                if (occupied[r][c]) return false
-            }
-        }
-        return true
+private val ResizeHandle.description: String
+    get() = when (this) {
+        ResizeHandle.TOP -> "向上拉伸或收缩"
+        ResizeHandle.BOTTOM -> "向下拉伸或收缩"
+        ResizeHandle.START -> "向左拉伸或收缩"
+        ResizeHandle.END -> "向右拉伸或收缩"
     }
-
-    val out = mutableListOf<BentoCell>()
-    cards.forEachIndexed { index, raw ->
-        // 网格里的第一张卡必须整宽（≥2×1）：桌宠趴在它上沿，它也是首页主操作区。
-        // 这里只影响渲染，不改写用户保存的尺寸（否则未接入卡进出网格时会误改布局）。
-        val card = if (index == 0 && raw.size.colSpan < 2) {
-            raw.copy(size = BentoCardSize.of(2, raw.size.rowSpan))
-        } else {
-            raw
-        }
-        val cs = card.size.colSpan
-        val rs = card.size.rowSpan
-        var row = 0
-        while (true) {
-            var placed = false
-            for (col in 0..(2 - cs)) {
-                if (fits(row, col, cs, rs)) {
-                    for (r in row until row + rs) {
-                        for (c in col until col + cs) occupied[r][c] = true
-                    }
-                    out.add(BentoCell(card, row, col, cs, rs))
-                    placed = true
-                    break
-                }
-            }
-            if (placed) break
-            row++
-        }
-    }
-    return compactHoles(out)
-}
-
-/**
- * 空洞压缩：把后续的 1×1 卡片上提到空洞位置，
- * 避免竖跨卡片旁留下整块空白（如 1×2 卡片右侧的空格）。
- */
-private fun compactHoles(source: List<BentoCell>): List<BentoCell> {
-    val cells = source.toMutableList()
-    repeat(24) {
-        val occupied = mutableSetOf<Pair<Int, Int>>()
-        cells.forEach { cell ->
-            for (r in cell.row until cell.row + cell.rowSpan) {
-                for (c in cell.col until cell.col + cell.colSpan) occupied.add(r to c)
-            }
-        }
-        val maxRow = cells.maxOfOrNull { it.row + it.rowSpan } ?: return cells
-        var moved = false
-        outer@ for (row in 0 until maxRow) {
-            for (col in 0..1) {
-                if (occupied.contains(row to col)) continue
-                val index = cells.indexOfFirst {
-                    it.colSpan == 1 && it.rowSpan == 1 && it.row > row
-                }
-                if (index >= 0) {
-                    val target = cells[index]
-                    cells[index] = target.copy(row = row, col = col)
-                    moved = true
-                    break@outer
-                }
-            }
-        }
-        if (!moved) return cells
-    }
-    return cells
-}
-/**
- * 流式推挤（Auto Push & Reflow）：
- * 当卡片向左或向上扩展时，它抢占左侧或上方的槽位，将原先在该槽位的卡片顺推向后排。
- * 常规（向右/向下）扩展时，由 [layoutBentoGrid] 的贪心装箱自然将后方卡片下推。
- */
-private fun applyResize(
-    cards: List<CardLayoutEntry>,
-    cardId: String,
-    newSize: BentoCardSize,
-    handle: ResizeHandle?,
-    cells: List<BentoCell>
-): List<CardLayoutEntry> {
-    val cell = cells.firstOrNull { it.entry.id == cardId } ?: return cards
-    val currentSize = cell.entry.size
-    if (newSize == currentSize) return cards
-
-    val list = cards.toMutableList()
-    val fromIdx = list.indexOfFirst { it.id == cardId }
-    if (fromIdx < 0) return cards
-
-    // 向左拉大且在右列 (col == 1)：移到原左侧卡片之前，抢占整行并将左卡下推
-    if (handle == ResizeHandle.START && newSize.colSpan > currentSize.colSpan && cell.col == 1) {
-        val leftNeighbor = cells.firstOrNull { it.row == cell.row && it.col == 0 }
-        if (leftNeighbor != null) {
-            val leftIdx = list.indexOfFirst { it.id == leftNeighbor.entry.id }
-            if (leftIdx in list.indices && leftIdx < fromIdx) {
-                val item = list.removeAt(fromIdx)
-                list.add(leftIdx, item.copy(size = newSize))
-                return list
-            }
-        }
-    }
-
-    // 向上拉大且不在首行：移到原上方卡片之前，抢占上方行并将上卡下推
-    if (handle == ResizeHandle.TOP && newSize.rowSpan > currentSize.rowSpan && cell.row > 0) {
-        val topNeighbor = cells.firstOrNull {
-            (it.col == cell.col || it.colSpan == 2 || cell.colSpan == 2) &&
-                it.row + it.rowSpan - 1 == cell.row - 1
-        }
-        if (topNeighbor != null) {
-            val topIdx = list.indexOfFirst { it.id == topNeighbor.entry.id }
-            if (topIdx in list.indices && topIdx < fromIdx) {
-                val item = list.removeAt(fromIdx)
-                list.add(topIdx, item.copy(size = newSize))
-                return list
-            }
-        }
-    }
-
-    list[fromIdx] = list[fromIdx].copy(size = newSize)
-    return list
-}
 
 /**
  * 绝对定位的便当盒布局。
@@ -279,7 +123,7 @@ private fun applyResize(
  * 正常字号：行高固定 `CampusTokens.Card.unitHeight`，卡片按跨度取固定尺寸。
  * 大字号：先用 `maxIntrinsicHeight` 量出每张卡的真实内容高度，把单行卡所在的
  * 行抬到内容高度；跨两行的卡若两行之和仍不够，就把差额加到第二行。
- * 这样文字只会让卡片长高，不会被裁掉（`design/docs/impl-plan.md` §6.5）。
+ * 这样文字只会让卡片长高，不会被裁掉（见 `docs/bento-contract.md`）。
  */
 @Composable
 private fun BentoGrid(
@@ -379,12 +223,13 @@ fun InteractiveBentoSection(
     onExitEditMode: () -> Unit,
     modifier: Modifier = Modifier,
     onUpdateLayout: ((List<CardLayoutEntry>) -> Unit)? = null,
-    onInteractingChanged: ((Boolean) -> Unit)? = null
+    onInteractingChanged: ((Boolean) -> Unit)? = null,
+    onFirstCardBounds: ((Rect?) -> Unit)? = null
 ) {
     val palette = CampusTheme.palette
     val largeFont = LocalLargeFont.current
     val haptic = LocalHapticFeedback.current
-    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    val cardBounds = remember { HashMap<String, Rect>() }
     val animScope = rememberCoroutineScope()
     var draggingCardId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -408,13 +253,10 @@ fun InteractiveBentoSection(
     val cells = remember(currentCards) { layoutBentoGrid(currentCards) }
     val rowCount = remember(cells) { cells.maxOfOrNull { it.row + it.rowSpan } ?: 0 }
     val isInteracting = draggingCardId != null || resizingId != null
-    LaunchedEffect(isInteracting) {
-        onInteractingChanged?.invoke(isInteracting)
-    }
-
-    // 把卡片在根坐标系里的位置上报给桌宠层（栖息定位用）
-    LaunchedEffect(Unit) {
-        snapshotFlow { cardBounds.toMap() }.collect { onCardBounds(it) }
+    if (onInteractingChanged != null) {
+        LaunchedEffect(isInteracting) {
+            onInteractingChanged(isInteracting)
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -475,7 +317,12 @@ fun InteractiveBentoSection(
                         isResizing = isResizing,
                         isDropTarget = dropTargetId == cardId && draggingCardId != cardId,
                         dragOffset = if (isDragging) dragOffset else Offset.Zero,
-                        onBoundsChanged = { rect -> cardBounds[cardId] = rect },
+                        onBoundsChanged = { rect ->
+                            cardBounds[cardId] = rect
+                            if (onFirstCardBounds != null && cardId == currentCards.firstOrNull()?.id) {
+                                onFirstCardBounds(rect)
+                            }
+                        },
                         onTap = { glanceFor(cardId).tapTarget?.let { onTarget(cardId, it) } },
                         onExitEditMode = onExitEditMode,
                         onLongPressWake = {
@@ -716,7 +563,7 @@ private fun InteractiveBentoCard(
 ) {
     val palette = CampusTheme.palette
 
-    val jiggleAngle = rememberJiggleAngle(isEditMode, entry.id)
+    val jiggleAngleState = rememberJiggleAngle(isEditMode, entry.id)
 
     // 按下反馈：卡片自己就是可点区域，缩一点点比涟漪更「跟手」
     var pressed by remember { mutableStateOf(false) }
@@ -817,7 +664,7 @@ private fun InteractiveBentoCard(
                 scaleX = cardScale
                 scaleY = cardScale
                 alpha = entrance.value
-                rotationZ = if (isEditMode && !isDragging) jiggleAngle else 0f
+                rotationZ = if (isEditMode && !isDragging) jiggleAngleState.value else 0f
             }
             .then(gestureModifier)
     ) {
@@ -928,16 +775,15 @@ private fun InteractiveBentoCard(
     }
 }
 
-/** 只在编辑态创建无限动画；非编辑态返回常量 0f，不产生逐帧重组。 */
+/** 只在编辑态创建无限动画；非编辑态返回常量 0f 的 State，并在 graphicsLayer 内读取，不产生逐帧重组。 */
 @Composable
-private fun rememberJiggleAngle(enabled: Boolean, id: String): Float {
-    if (!enabled) return 0f
+private fun rememberJiggleAngle(enabled: Boolean, id: String): State<Float> {
+    if (!enabled) return remember { mutableFloatStateOf(0f) }
     val transition = rememberInfiniteTransition(label = "jiggle_$id")
-    val angle by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = -0.75f,
         targetValue = 0.75f,
         animationSpec = infiniteRepeatable(animation = tween(190), repeatMode = RepeatMode.Reverse),
         label = "jiggleAngle"
     )
-    return angle
 }

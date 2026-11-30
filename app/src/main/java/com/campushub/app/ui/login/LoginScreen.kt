@@ -204,26 +204,10 @@ fun LoginScreen(
                     )
 
                     if (state.phase == LoginPhase.ERROR && !state.errorText.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.dangerSoft, CampusTokens.Shapes.small)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "!",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.danger
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = state.errorText.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.danger
-                            )
-                        }
+                        com.campushub.app.ui.components.CampusCallout(
+                            text = "!  ${state.errorText.orEmpty()}",
+                            tone = com.campushub.app.ui.components.CalloutTone.DANGER
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))

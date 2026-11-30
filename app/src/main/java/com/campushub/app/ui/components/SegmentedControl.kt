@@ -7,21 +7,19 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +41,7 @@ fun SegmentedControl(
     val palette = CampusTheme.palette
     val count = items.size.coerceAtLeast(1)
 
-    val animatedIndex by animateFloatAsState(
+    val animatedIndexState = animateFloatAsState(
         targetValue = selectedIndex.coerceIn(0, count - 1).toFloat(),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -52,22 +50,21 @@ fun SegmentedControl(
         label = "segIndicator"
     )
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
             .background(palette.fill, CampusTokens.Shapes.small)
             .padding(3.dp)
     ) {
-        val availableWidth = maxWidth
-        val itemWidth = availableWidth / count
-
         // 1. 底层：顺滑滑动的指示胶囊
         Box(
             modifier = Modifier
-                .offset(x = itemWidth * animatedIndex)
-                .width(itemWidth)
+                .fillMaxWidth(1f / count)
                 .fillMaxHeight()
+                .graphicsLayer {
+                    translationX = size.width * animatedIndexState.value
+                }
                 .background(palette.surface, CampusTokens.Shapes.extraSmall)
         )
 

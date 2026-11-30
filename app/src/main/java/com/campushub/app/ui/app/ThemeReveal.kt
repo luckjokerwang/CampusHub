@@ -14,15 +14,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -63,10 +62,27 @@ fun ThemeReveal(
     animate: Boolean = true,
     content: @Composable (Boolean) -> Unit
 ) {
+    ThemeReveal(
+        darkTheme = darkTheme,
+        originProvider = { origin },
+        durationMillis = durationMillis,
+        animate = animate,
+        content = content
+    )
+}
+
+@Composable
+fun ThemeReveal(
+    darkTheme: Boolean,
+    originProvider: () -> Offset?,
+    durationMillis: Int = 1200,
+    animate: Boolean = true,
+    content: @Composable (Boolean) -> Unit
+) {
     val view = LocalView.current
     var renderedDark by remember { mutableStateOf(darkTheme) }
     var snapshot by remember { mutableStateOf<ImageBitmap?>(null) }
-    var holeRadius by remember { mutableFloatStateOf(0f) }
+    val holeRadiusState = remember { mutableFloatStateOf(0f) }
     var holeCenter by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(darkTheme) {
@@ -84,13 +100,13 @@ fun ThemeReveal(
             return@LaunchedEffect
         }
 
-        holeCenter = origin ?: Offset(view.width * 0.85f, view.height * 0.12f)
+        holeCenter = originProvider() ?: Offset(view.width * 0.85f, view.height * 0.12f)
         val maxRadius = hypot(
             max(holeCenter.x, view.width - holeCenter.x),
             max(holeCenter.y, view.height - holeCenter.y)
         ) + 48f
 
-        holeRadius = view.resources.displayMetrics.density * 18f
+        holeRadiusState.floatValue = view.resources.displayMetrics.density * 18f
         snapshot = bitmap
         renderedDark = darkTheme
         try {
@@ -99,7 +115,7 @@ fun ThemeReveal(
                 targetValue = maxRadius,
                 animationSpec = tween(durationMillis = durationMillis, easing = LinearEasing)
             ) { value, _ ->
-                holeRadius = value
+                holeRadiusState.floatValue = value
             }
         } finally {
             snapshot = null
@@ -119,18 +135,43 @@ fun ThemeReveal(
 
         val bitmap = snapshot
         if (bitmap != null) {
-            Image(
+            RevealSnapshotOverlay(
                 bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.FillBounds,
-                modifier = Modifier
-                    .fillMaxSize()
-                    // 过渡期间吞掉点击，避免点到正在被「挖掉」的旧界面
-                    .pointerInput(Unit) { }
-                    .clip(HoleShape(holeCenter, holeRadius))
+                center = holeCenter,
+                radiusProvider = { holeRadiusState.floatValue }
             )
         }
     }
+}
+
+@Composable
+private fun RevealSnapshotOverlay(
+    bitmap: ImageBitmap,
+    center: Offset,
+    radiusProvider: () -> Float
+) {
+    val clipPath = remember { Path().apply { fillType = PathFillType.NonZero } }
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.FillBounds,
+        modifier = Modifier
+            .fillMaxSize()
+            // 过渡期间吞掉点击，避免点到正在被「挖掉」的旧界面
+            .pointerInput(Unit) { }
+            .drawWithContent {
+                val r = radiusProvider()
+                if (r <= 0f) {
+                    drawContent()
+                } else {
+                    clipPath.rewind()
+                    clipPath.addOval(Rect(center = center, radius = r))
+                    clipPath(clipPath, ClipOp.Difference) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            }
+    )
 }
 
 /**
@@ -174,23 +215,4 @@ private fun Context.findActivity(): Activity? {
         ctx = ctx.baseContext
     }
     return null
-}
-
-/** 整屏减去一个圆：EvenOdd 填充，圆内不画，圆外画。 */
-private class HoleShape(
-    private val center: Offset,
-    private val radius: Float
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density
-    ): Outline {
-        val path = Path().apply {
-            fillType = PathFillType.EvenOdd
-            addRect(Rect(Offset.Zero, size))
-            if (radius > 0f) addOval(Rect(center = center, radius = radius))
-        }
-        return Outline.Generic(path)
-    }
 }
