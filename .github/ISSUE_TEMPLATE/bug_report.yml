@@ -1,0 +1,57 @@
+name: "🐛 Bug 报告"
+description: 出水失败、倒计时卡死、状态机异常等行为问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请把截图 / 日志里的 **手机号、设备编号、网关地址、密钥** 全部打码。
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 现象
+      description: 实际发生了什么？报错弹窗原文照抄最有用
+      placeholder: 点出水弹「出水失败：业务处理失败 网络不可达」，饮水卡显示连接异常、用量 0.00L
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 手机号登录进入首页
+        2. 进入饮水控制
+        3. 点击出水
+    validations:
+      required: true
+  - type: dropdown
+    id: reproducible
+    attributes:
+      label: 是否必现
+      options:
+        - 必现
+        - 偶现
+        - 只出现过一次
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: 时间 + 客户端版本 + 系统
+      placeholder: 2026-12-01 / v1.2.16 / Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: logcat 片段或界面截图链接（记得脱敏）
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私自查
+      options:
+        - label: 我已确认内容不含手机号、设备编号、网关地址与密钥
+          required: true
