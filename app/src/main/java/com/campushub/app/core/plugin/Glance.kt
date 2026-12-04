@@ -92,6 +92,8 @@ data class GlanceDetail(val label: String, val value: String)
  * @param headerLink 头部右侧文字链（如「切换」）。
  * @param chipPicker 非空时 chip 可点，弹出单选（如「启动延时秒数」）。
  * @param tapTarget 整卡点击目标，null = 不响应。
+ * @param compactSub 1×1 紧凑态专属短副文案（为空时回落 [sub] / [chip]）。
+ * @param compactActionLabel 1×1 紧凑态专属短按钮文案（为空时回落 [action].label）。
  */
 data class GlanceModel(
     val cardId: String,
@@ -109,7 +111,9 @@ data class GlanceModel(
     val headerLink: GlanceAction? = null,
     val switcher: GlanceSwitcher? = null,
     val chipPicker: GlanceChipPicker? = null,
-    val tapTarget: GlanceTarget? = null
+    val tapTarget: GlanceTarget? = null,
+    val compactSub: String? = null,
+    val compactActionLabel: String? = null
 )
 
 /** 卡片内可显示的槽位。 */
@@ -127,12 +131,40 @@ enum class GlanceSlot {
 /**
  * 槽位可见性规则（纯函数，便于单测）。
  *
- * 1×1 保留图标 + 标题 + 读数 + 一行副说明 + 主动作按钮（ACTION）；其余档位全开。
- * 大字号（fontScale ≥ 1.3）时去掉副说明与服务标签——宁可少显示一层信息，也不要裁字。
+ * 四档差异化预算：
+ * - `1×1`：极简三件套（标题 + 读数 + 主动作；无动作卡显示紧凑副说明）。
+ * - `2×1`：横排单行头部（隐藏服务标签）+ 左右分栏底部。
+ * - `1×2`：窄竖列列表流（隐藏服务标签与头部文字链，避免 126dp 窄头挤爆）。
+ * - `2×2`：完整旗舰仪表盘，开放全部槽位。
+ * 大字号（fontScale ≥ 1.3）统一隐藏副说明与服务标签——宁可少显示一层信息，也不要裁字。
  */
 object GlanceLayoutRules {
 
-    private val WIDE_SLOTS = setOf(
+    private val COMPACT_SLOTS = setOf(
+        GlanceSlot.SUB,
+        GlanceSlot.ACTION
+    )
+
+    private val EXPANDED_SLOTS = setOf(
+        GlanceSlot.CHIP,
+        GlanceSlot.SUB,
+        GlanceSlot.DETAILS,
+        GlanceSlot.PROGRESS,
+        GlanceSlot.ACTION,
+        GlanceSlot.LINK,
+        GlanceSlot.HEADER_LINK
+    )
+
+    private val TALL_SLOTS = setOf(
+        GlanceSlot.CHIP,
+        GlanceSlot.SUB,
+        GlanceSlot.DETAILS,
+        GlanceSlot.PROGRESS,
+        GlanceSlot.ACTION,
+        GlanceSlot.LINK
+    )
+
+    private val HERO_SLOTS = setOf(
         GlanceSlot.SERVICE_LABEL,
         GlanceSlot.CHIP,
         GlanceSlot.SUB,
@@ -145,10 +177,10 @@ object GlanceLayoutRules {
 
     fun visibleSlots(size: BentoCardSize, largeFont: Boolean): Set<GlanceSlot> {
         val base = when (size) {
-            BentoCardSize.COMPACT_1X1 -> setOf(GlanceSlot.SUB, GlanceSlot.ACTION)
-            BentoCardSize.EXPANDED_2X1,
-            BentoCardSize.TALL_1X2,
-            BentoCardSize.HERO_2X2 -> WIDE_SLOTS
+            BentoCardSize.COMPACT_1X1 -> COMPACT_SLOTS
+            BentoCardSize.EXPANDED_2X1 -> EXPANDED_SLOTS
+            BentoCardSize.TALL_1X2 -> TALL_SLOTS
+            BentoCardSize.HERO_2X2 -> HERO_SLOTS
         }
         if (!largeFont) return base
         return base - setOf(GlanceSlot.SERVICE_LABEL, GlanceSlot.SUB)
@@ -157,8 +189,8 @@ object GlanceLayoutRules {
     /** 该档位最多显示几条明细。 */
     fun maxDetails(size: BentoCardSize): Int = when (size) {
         BentoCardSize.COMPACT_1X1 -> 0
-        BentoCardSize.EXPANDED_2X1 -> 1
-        BentoCardSize.TALL_1X2 -> 3
+        BentoCardSize.EXPANDED_2X1 -> 2
+        BentoCardSize.TALL_1X2 -> 4
         BentoCardSize.HERO_2X2 -> 6
     }
 }

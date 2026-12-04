@@ -51,10 +51,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -250,7 +252,7 @@ fun InteractiveBentoSection(
         }
     }
     val currentCards = localLayoutOverride ?: cards
-    val cells = remember(currentCards) { layoutBentoGrid(currentCards) }
+    val cells = remember(currentCards, specFor) { layoutBentoGrid(currentCards, specFor) }
     val rowCount = remember(cells) { cells.maxOfOrNull { it.row + it.rowSpan } ?: 0 }
     val isInteracting = draggingCardId != null || resizingId != null
     if (onInteractingChanged != null) {
@@ -283,6 +285,7 @@ fun InteractiveBentoSection(
                     BentoResizePreview(id, resizeW, resizeH, offsetX = ox, offsetY = oy)
                 }
 
+                val firstCardId = currentCards.firstOrNull()?.id
                 BentoGrid(
                     cells = cells,
                     rowCount = rowCount,
@@ -290,12 +293,22 @@ fun InteractiveBentoSection(
                     preview = preview
                 ) { cell ->
                     val cardId = cell.entry.id
+                    val spec = specFor(cardId)
                     val isDragging = draggingCardId == cardId
                     val isResizing = resizingId == cardId
+                    val isFirstCard = cardId == firstCardId
+                    val minColSpan = if (isFirstCard && spec.supportsFullWidth) 2 else 1
 
-                    val effectiveSize = cell.entry.size
+                    val effectiveSize = if (isResizing) {
+                        val candidateCol = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
+                        val candidateRow = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
+                        val clampedCol = maxOf(minColSpan, candidateCol)
+                        val candidate = BentoCardSize.of(clampedCol, candidateRow)
+                        if (candidate in spec.supportedSizes) candidate else cell.entry.size
+                    } else {
+                        cell.entry.size
+                    }
 
-                    val minColSpan = if (cardId == currentCards.firstOrNull()?.id) 2 else 1
                     val targetX = cell.col * (unitWpx + gapPx)
                     val targetY = cell.row * (unitHpx + gapPx)
 
@@ -304,12 +317,12 @@ fun InteractiveBentoSection(
                         // 入场错峰：每张卡按网格顺序延后 40ms，最多 320ms
                         entranceIndex = cells.indexOf(cell),
                         glance = glanceFor(cardId),
-                        spec = specFor(cardId),
+                        spec = spec,
                         col = cell.col,
                         row = cell.row,
                         targetX = targetX,
                         targetY = targetY,
-                        minColSpan = minColSpan,
+                        isFirstCard = isFirstCard,
                         effectiveSize = effectiveSize,
                         modifier = Modifier.fillMaxSize(),
                         isEditMode = isEditMode,
@@ -319,7 +332,7 @@ fun InteractiveBentoSection(
                         dragOffset = if (isDragging) dragOffset else Offset.Zero,
                         onBoundsChanged = { rect ->
                             cardBounds[cardId] = rect
-                            if (onFirstCardBounds != null && cardId == currentCards.firstOrNull()?.id) {
+                            if (onFirstCardBounds != null && isFirstCard) {
                                 onFirstCardBounds(rect)
                             }
                         },
@@ -342,7 +355,11 @@ fun InteractiveBentoSection(
                             if (currentRect != null) {
                                 val probePoint = currentRect.center + dragOffset
                                 val hit = cardBounds.entries.firstOrNull { (otherId, rect) ->
-                                    otherId != cardId && rect.inflate(hitSlopPx).contains(probePoint)
+                                    otherId != cardId &&
+                                        rect.inflate(hitSlopPx).contains(probePoint) &&
+                                        canSwapCards(currentCards, cardId, otherId) { id ->
+                                            specFor(id).supportsFullWidth
+                                        }
                                 }?.key
                                 if (hit != dropTargetId) {
                                     dropTargetId = hit
@@ -357,7 +374,13 @@ fun InteractiveBentoSection(
                             draggingCardId = null
                             dragOffset = Offset.Zero
                             dropTargetId = null
-                            if (target != null) onSwapCards(cardId, target)
+                            if (target != null &&
+                                canSwapCards(currentCards, cardId, target) { id ->
+                                    specFor(id).supportsFullWidth
+                                }
+                            ) {
+                                onSwapCards(cardId, target)
+                            }
                         },
                         onResizeStart = { handle ->
                             activeHandle = handle
@@ -371,13 +394,19 @@ fun InteractiveBentoSection(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         },
                         onResizeDelta = { deltaSigned ->
-                            val spec = specFor(cardId)
-                            val supportedCols = spec.supportedSizes.map { it.colSpan }.toSet()
-                            val supportedRows = spec.supportedSizes.map { it.rowSpan }.toSet()
-                            val minW = (if (minColSpan == 2 || 1 !in supportedCols) wideW else unitWpx).toFloat()
-                            val maxW = (if (2 !in supportedCols) unitWpx else wideW).toFloat()
-                            val minH = (if (1 !in supportedRows) tallH else unitHpx).toFloat()
-                            val maxH = (if (2 !in supportedRows) unitHpx else tallH).toFloat()
+                            val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
+                            val validCols = buildSet {
+                                add(cell.entry.size.colSpan)
+                                axis.horizontalTarget?.let { add(it.colSpan) }
+                            }
+                            val validRows = buildSet {
+                                add(cell.entry.size.rowSpan)
+                                axis.verticalTarget?.let { add(it.rowSpan) }
+                            }
+                            val minW = (if (1 in validCols) unitWpx else wideW).toFloat()
+                            val maxW = (if (2 in validCols) wideW else unitWpx).toFloat()
+                            val minH = (if (1 in validRows) unitHpx else tallH).toFloat()
+                            val maxH = (if (2 in validRows) tallH else unitHpx).toFloat()
 
                             if (activeHandle?.isHorizontal == true) {
                                 val next = resizeWFloat + deltaSigned
@@ -396,7 +425,6 @@ fun InteractiveBentoSection(
                             }
                         },
                         onResizeEnd = {
-                            val spec = specFor(cardId)
                             val colSpan = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
                             val rowSpan = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
                             val finalColSpan = maxOf(minColSpan, colSpan)
@@ -425,7 +453,8 @@ fun InteractiveBentoSection(
                                     cardId = cardId,
                                     newSize = finalTarget,
                                     handle = activeHandle,
-                                    cells = cells
+                                    cells = cells,
+                                    supportsFullWidth = { id -> specFor(id).supportsFullWidth }
                                 )
                                 val normalizedNext = CardLayoutCodec.normalizeFirstCard(
                                     nextCards,
@@ -467,6 +496,60 @@ fun InteractiveBentoSection(
                                 activeHandle = null
                             }
                         },
+                        onResizeTap = { handle ->
+                            if (resizingId == null) {
+                                val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
+                                val target = if (handle.isHorizontal) axis.horizontalTarget else axis.verticalTarget
+                                if (target != null && target != cell.entry.size) {
+                                    val baseW = if (cell.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                                    val baseH = if (cell.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+                                    val targetW = if (target.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                                    val targetH = if (target.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+
+                                    activeHandle = handle
+                                    resizeBaseW = baseW
+                                    resizeBaseH = baseH
+                                    resizeWFloat = baseW
+                                    resizeHFloat = baseH
+                                    resizingId = cardId
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                                    animScope.launch {
+                                        animate(
+                                            initialValue = 0f,
+                                            targetValue = 1f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ) { progress, _ ->
+                                            resizeWFloat = baseW + (targetW - baseW) * progress
+                                            resizeHFloat = baseH + (targetH - baseH) * progress
+                                        }
+                                        val nextCards = applyResize(
+                                            cards = currentCards,
+                                            cardId = cardId,
+                                            newSize = target,
+                                            handle = handle,
+                                            cells = cells,
+                                            supportsFullWidth = { id -> specFor(id).supportsFullWidth }
+                                        )
+                                        val normalizedNext = CardLayoutCodec.normalizeFirstCard(
+                                            nextCards,
+                                            currentCards.map { specFor(it.id) }
+                                        )
+                                        localLayoutOverride = normalizedNext
+                                        if (onUpdateLayout != null) {
+                                            onUpdateLayout(normalizedNext)
+                                        } else {
+                                            onSetCardSize(cardId, target)
+                                        }
+                                        resizingId = null
+                                        activeHandle = null
+                                    }
+                                }
+                            }
+                        },
                         onHide = { onHideCard(cardId) },
                         onTarget = { target -> onTarget(cardId, target) }
                     )
@@ -477,11 +560,12 @@ fun InteractiveBentoSection(
 }
 
 /**
- * 贴边缩放圆点：视觉上被卡片边框一分为二，触摸区域仍完整落在卡片内。
+ * 贴边缩放圆点：视觉上被卡片边框一分为二，支持拖动拉伸与轻点一步切换档位。
  */
 @Composable
 private fun BoxScope.ResizeDot(
     handle: ResizeHandle,
+    onTap: () -> Unit,
     onStart: () -> Unit,
     onDelta: (Float) -> Unit,
     onEnd: () -> Unit,
@@ -493,6 +577,12 @@ private fun BoxScope.ResizeDot(
     val dotSize = 14.dp
     val horizontal = handle.isHorizontal
     val growSign = handle.growSign
+
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnStart by rememberUpdatedState(onStart)
+    val currentOnDelta by rememberUpdatedState(onDelta)
+    val currentOnEnd by rememberUpdatedState(onEnd)
+    val currentOnCancel by rememberUpdatedState(onCancel)
 
     Box(
         modifier = Modifier
@@ -507,16 +597,51 @@ private fun BoxScope.ResizeDot(
                 contentDescription = handle.description
             }
             .pointerInput(handle) {
-                detectDragGestures(
-                    onDragStart = { onStart() },
-                    onDragEnd = { onEnd() },
-                    onDragCancel = { onCancel() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val delta = if (horizontal) dragAmount.x else dragAmount.y
-                        onDelta(delta * growSign)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val touchSlop = viewConfiguration.touchSlop
+                    var dragStarted = false
+                    var totalAxisDelta = 0f
+                    var lastPos = down.position
+                    var cancelled = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null) {
+                            cancelled = true
+                            break
+                        }
+                        if (change.changedToUpIgnoreConsumed()) {
+                            if (change.isConsumed) {
+                                cancelled = true
+                            } else {
+                                change.consume()
+                            }
+                            break
+                        }
+                        val pos = change.position
+                        val step = pos - lastPos
+                        lastPos = pos
+                        val axisStep = if (horizontal) step.x else step.y
+                        if (!dragStarted) {
+                            totalAxisDelta += axisStep
+                            if (abs(totalAxisDelta) > touchSlop || (pos - down.position).getDistance() > touchSlop) {
+                                dragStarted = true
+                                change.consume()
+                                currentOnStart()
+                                currentOnDelta(totalAxisDelta * growSign)
+                            }
+                        } else {
+                            change.consume()
+                            currentOnDelta(axisStep * growSign)
+                        }
                     }
-                )
+                    if (dragStarted) {
+                        if (cancelled) currentOnCancel() else currentOnEnd()
+                    } else if (!cancelled) {
+                        currentOnTap()
+                    }
+                }
             },
         contentAlignment = Alignment.Center
     ) {
@@ -539,7 +664,7 @@ private fun InteractiveBentoCard(
     row: Int,
     targetX: Int,
     targetY: Int,
-    minColSpan: Int,
+    isFirstCard: Boolean,
     effectiveSize: BentoCardSize,
     modifier: Modifier,
     isEditMode: Boolean,
@@ -558,6 +683,7 @@ private fun InteractiveBentoCard(
     onResizeDelta: (Float) -> Unit,
     onResizeEnd: () -> Unit,
     onResizeCancel: () -> Unit,
+    onResizeTap: (ResizeHandle) -> Unit,
     onHide: () -> Unit,
     onTarget: (GlanceTarget) -> Unit
 ) {
@@ -721,14 +847,17 @@ private fun InteractiveBentoCard(
                 Text(text = "×", color = palette.danger, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
 
-            val supportedCols = spec.supportedSizes.map { it.colSpan }.toSet()
-            val supportedRows = spec.supportedSizes.map { it.rowSpan }.toSet()
+            val axis = computeAxisResizeOptions(
+                currentSize = entry.size,
+                spec = spec,
+                isFirstCard = isFirstCard
+            )
 
-            val canGrowH = entry.size.colSpan == 1 && 2 in supportedCols
-            val canShrinkH = entry.size.colSpan == 2 && 1 in supportedCols && minColSpan != 2
+            val canGrowH = entry.size.colSpan == 1 && axis.horizontalTarget?.colSpan == 2
+            val canShrinkH = entry.size.colSpan == 2 && axis.horizontalTarget?.colSpan == 1
 
-            val canGrowV = entry.size.rowSpan == 1 && 2 in supportedRows
-            val canShrinkV = entry.size.rowSpan == 2 && 1 in supportedRows
+            val canGrowV = entry.size.rowSpan == 1 && axis.verticalTarget?.rowSpan == 2
+            val canShrinkV = entry.size.rowSpan == 2 && axis.verticalTarget?.rowSpan == 1
 
             val showStart = (canGrowH && col == 1) || canShrinkH
             val showEnd = (canGrowH && col == 0) || canShrinkH
@@ -738,6 +867,7 @@ private fun InteractiveBentoCard(
             if (showTop) {
                 ResizeDot(
                     handle = ResizeHandle.TOP,
+                    onTap = { onResizeTap(ResizeHandle.TOP) },
                     onStart = { onResizeStart(ResizeHandle.TOP) },
                     onDelta = onResizeDelta,
                     onEnd = onResizeEnd,
@@ -747,6 +877,7 @@ private fun InteractiveBentoCard(
             if (showBottom) {
                 ResizeDot(
                     handle = ResizeHandle.BOTTOM,
+                    onTap = { onResizeTap(ResizeHandle.BOTTOM) },
                     onStart = { onResizeStart(ResizeHandle.BOTTOM) },
                     onDelta = onResizeDelta,
                     onEnd = onResizeEnd,
@@ -756,6 +887,7 @@ private fun InteractiveBentoCard(
             if (showStart) {
                 ResizeDot(
                     handle = ResizeHandle.START,
+                    onTap = { onResizeTap(ResizeHandle.START) },
                     onStart = { onResizeStart(ResizeHandle.START) },
                     onDelta = onResizeDelta,
                     onEnd = onResizeEnd,
@@ -765,6 +897,7 @@ private fun InteractiveBentoCard(
             if (showEnd) {
                 ResizeDot(
                     handle = ResizeHandle.END,
+                    onTap = { onResizeTap(ResizeHandle.END) },
                     onStart = { onResizeStart(ResizeHandle.END) },
                     onDelta = onResizeDelta,
                     onEnd = onResizeEnd,

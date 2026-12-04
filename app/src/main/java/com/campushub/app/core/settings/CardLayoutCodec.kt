@@ -94,7 +94,7 @@ object CardLayoutCodec {
 
         saved?.forEach { entry ->
             val spec = specById[entry.id] ?: return@forEach
-            val size = if (entry.size in spec.supportedSizes) entry.size else spec.defaultSize
+            val size = spec.clampSize(entry.size)
             result.add(entry.copy(size = size))
         }
 
@@ -127,23 +127,58 @@ object CardLayoutCodec {
     else entries.map { if (it.id in cardIds) it.copy(visible = false) else it }
 
     /**
-     * 首位卡必须是整宽（≥2 列）：桌宠趴在它上沿，且它是首页的主操作区。
+     * 把尺寸提升为该卡支持的整宽档位（`colSpan == 2`）；若该卡不支持整宽则返回 null。
+     */
+    fun promoteToFullWidth(size: BentoCardSize, spec: CardSpec): BentoCardSize? {
+        if (size.colSpan >= 2 && size in spec.supportedSizes) return size
+        return when {
+            size == BentoCardSize.TALL_1X2 && BentoCardSize.HERO_2X2 in spec.supportedSizes ->
+                BentoCardSize.HERO_2X2
+            BentoCardSize.EXPANDED_2X1 in spec.supportedSizes ->
+                BentoCardSize.EXPANDED_2X1
+            BentoCardSize.HERO_2X2 in spec.supportedSizes ->
+                BentoCardSize.HERO_2X2
+            else -> null
+        }
+    }
+
+    /**
+     * 首页首张可见卡尽量保持整宽（≥2 列）：桌宠趴在它上沿，且它是首页主操作区。
      *
-     * 1×1 的首位卡会被提升为 2×1；若该卡不支持 2×1 则尝试 2×2；都不支持就保持原样
-     * （这种卡本来就不该排在首位，拖拽逻辑会拒绝这种换位）。
+     * - 忽略排在前面的隐藏卡，直接检查第一张 `visible = true` 的卡；
+     * - 若该卡支持整宽但当前为 1 列，提升为支持的 2 列档位（`2×1` 或 `2×2`）；
+     * - 若该卡不支持整宽（如 `1×1` 专属卡），把第一张支持整宽的可见卡提前到它前面并确保整宽；
+     * - 若所有可见卡都不支持整宽，则保持原样，绝不强造不支持的尺寸。
      */
     fun normalizeFirstCard(
         entries: List<CardLayoutEntry>,
         specs: List<CardSpec>
     ): List<CardLayoutEntry> {
-        val first = entries.firstOrNull() ?: return entries
-        if (first.size.colSpan >= 2) return entries
-        val spec = specs.firstOrNull { it.id == first.id } ?: return entries
-        val promoted = when {
-            BentoCardSize.EXPANDED_2X1 in spec.supportedSizes -> BentoCardSize.EXPANDED_2X1
-            BentoCardSize.HERO_2X2 in spec.supportedSizes -> BentoCardSize.HERO_2X2
-            else -> null
-        } ?: return entries
-        return listOf(first.copy(size = promoted)) + entries.drop(1)
+        val firstVisibleIdx = entries.indexOfFirst { it.visible }
+        if (firstVisibleIdx < 0) return entries
+        val specById = specs.associateBy { it.id }
+        val firstVisible = entries[firstVisibleIdx]
+        val firstSpec = specById[firstVisible.id] ?: return entries
+
+        if (firstSpec.supportsFullWidth) {
+            val promoted = promoteToFullWidth(firstVisible.size, firstSpec) ?: return entries
+            if (promoted == firstVisible.size) return entries
+            return entries.toMutableList().apply {
+                set(firstVisibleIdx, firstVisible.copy(size = promoted))
+            }
+        }
+
+        val candidateIdx = entries.indexOfFirst {
+            it.visible && specById[it.id]?.supportsFullWidth == true
+        }
+        if (candidateIdx < 0) return entries
+
+        val candidate = entries[candidateIdx]
+        val candidateSpec = specById.getValue(candidate.id)
+        val promoted = promoteToFullWidth(candidate.size, candidateSpec) ?: candidate.size
+        return entries.toMutableList().apply {
+            removeAt(candidateIdx)
+            add(firstVisibleIdx, candidate.copy(size = promoted))
+        }
     }
 }

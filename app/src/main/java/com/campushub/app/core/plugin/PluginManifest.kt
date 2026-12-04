@@ -40,7 +40,48 @@ data class CardSpec(
     val supportedSizes: Set<BentoCardSize> = BentoCardSize.entries.toSet(),
     val defaultVisible: Boolean = true,
     val live: Boolean = false
-)
+) {
+    init {
+        require(supportedSizes.isNotEmpty()) {
+            "CardSpec($id) supportedSizes must not be empty"
+        }
+        require(defaultSize in supportedSizes) {
+            "CardSpec($id) defaultSize=$defaultSize must be in supportedSizes=$supportedSizes"
+        }
+    }
+
+    /** 是否支持占满整行（2 列），用于首页首位卡判定与拖拽校验。 */
+    val supportsFullWidth: Boolean
+        get() = supportedSizes.any { it.colSpan == 2 }
+
+    /** 将任意持久化或目标尺寸平滑夹紧到本卡片的 [supportedSizes] 内。 */
+    fun clampSize(size: BentoCardSize): BentoCardSize {
+        if (size in supportedSizes) return size
+        val fallbackOrder = when (size) {
+            BentoCardSize.HERO_2X2 -> listOf(
+                BentoCardSize.EXPANDED_2X1,
+                BentoCardSize.TALL_1X2,
+                BentoCardSize.COMPACT_1X1
+            )
+            BentoCardSize.TALL_1X2 -> listOf(
+                BentoCardSize.COMPACT_1X1,
+                BentoCardSize.EXPANDED_2X1,
+                BentoCardSize.HERO_2X2
+            )
+            BentoCardSize.EXPANDED_2X1 -> listOf(
+                BentoCardSize.COMPACT_1X1,
+                BentoCardSize.HERO_2X2,
+                BentoCardSize.TALL_1X2
+            )
+            BentoCardSize.COMPACT_1X1 -> listOf(
+                BentoCardSize.EXPANDED_2X1,
+                BentoCardSize.TALL_1X2,
+                BentoCardSize.HERO_2X2
+            )
+        }
+        return fallbackOrder.firstOrNull { it in supportedSizes } ?: defaultSize
+    }
+}
 
 /**
  * 一个服务的完整声明。

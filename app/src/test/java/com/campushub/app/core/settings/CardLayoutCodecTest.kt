@@ -78,8 +78,8 @@ class CardLayoutCodecTest {
     }
 
     @Test
-    fun `resolve 把不支持的尺寸纠正为默认档位`() {
-        // 非首位卡：narrow_card 不支持 2×2，回落到默认 1×1（首位会被升到 2×1，这里不测那条规则）
+    fun `resolve 把不支持的尺寸平滑夹紧到最接近的合法档位`() {
+        // 非首位卡：narrow_card 支持 {1×1, 2×1}，旧存档 2×2 平滑降档为 2×1
         val saved = listOf(
             CardLayoutEntry("water", BentoCardSize.EXPANDED_2X1, visible = true),
             CardLayoutEntry("narrow_card", BentoCardSize.HERO_2X2, visible = true)
@@ -88,7 +88,33 @@ class CardLayoutCodecTest {
         val resolved = CardLayoutCodec.resolve(saved, specs)
 
         val narrow = resolved.first { it.id == "narrow_card" }
-        assertEquals(BentoCardSize.COMPACT_1X1, narrow.size)
+        assertEquals(BentoCardSize.EXPANDED_2X1, narrow.size)
+    }
+
+    @Test
+    fun `resolve 对移除的旧尺寸按规格平滑降档`() {
+        val realSpecs = listOf(
+            spec("ilife", BentoCardSize.EXPANDED_2X1, setOf(BentoCardSize.COMPACT_1X1, BentoCardSize.EXPANDED_2X1, BentoCardSize.HERO_2X2)),
+            spec("lexiaotong", BentoCardSize.EXPANDED_2X1, setOf(BentoCardSize.COMPACT_1X1, BentoCardSize.EXPANDED_2X1)),
+            spec("score", BentoCardSize.EXPANDED_2X1, setOf(BentoCardSize.COMPACT_1X1, BentoCardSize.EXPANDED_2X1)),
+            spec("wallet", BentoCardSize.COMPACT_1X1, setOf(BentoCardSize.COMPACT_1X1, BentoCardSize.EXPANDED_2X1)),
+            spec("chaoxing_attendance", BentoCardSize.COMPACT_1X1, setOf(BentoCardSize.COMPACT_1X1))
+        )
+        val saved = listOf(
+            CardLayoutEntry("lexiaotong", BentoCardSize.HERO_2X2, visible = true),
+            CardLayoutEntry("ilife", BentoCardSize.TALL_1X2, visible = true),
+            CardLayoutEntry("score", BentoCardSize.HERO_2X2, visible = true),
+            CardLayoutEntry("wallet", BentoCardSize.HERO_2X2, visible = true),
+            CardLayoutEntry("chaoxing_attendance", BentoCardSize.EXPANDED_2X1, visible = true)
+        )
+
+        val resolved = CardLayoutCodec.resolve(saved, realSpecs).associateBy { it.id }
+
+        assertEquals(BentoCardSize.EXPANDED_2X1, resolved.getValue("lexiaotong").size)
+        assertEquals(BentoCardSize.COMPACT_1X1, resolved.getValue("ilife").size)
+        assertEquals(BentoCardSize.EXPANDED_2X1, resolved.getValue("score").size)
+        assertEquals(BentoCardSize.EXPANDED_2X1, resolved.getValue("wallet").size)
+        assertEquals(BentoCardSize.COMPACT_1X1, resolved.getValue("chaoxing_attendance").size)
     }
 
     @Test
@@ -116,13 +142,46 @@ class CardLayoutCodecTest {
     }
 
     @Test
-    fun `normalizeFirstCard 对不支持 2x1 的首位卡保持原样`() {
+    fun `normalizeFirstCard 对不支持 2x1 的唯一首位卡保持原样`() {
         val narrow = spec("narrow", supported = setOf(BentoCardSize.COMPACT_1X1))
         val entries = listOf(CardLayoutEntry("narrow", BentoCardSize.COMPACT_1X1, visible = true))
 
         val normalized = CardLayoutCodec.normalizeFirstCard(entries, listOf(narrow))
 
         assertEquals(BentoCardSize.COMPACT_1X1, normalized.first().size)
+    }
+
+    @Test
+    fun `normalizeFirstCard 忽略隐藏的首卡并规范化首张可见卡`() {
+        val entries = listOf(
+            CardLayoutEntry("water", BentoCardSize.EXPANDED_2X1, visible = false),
+            CardLayoutEntry("narrow_card", BentoCardSize.COMPACT_1X1, visible = true)
+        )
+
+        val normalized = CardLayoutCodec.normalizeFirstCard(entries, specs)
+
+        assertEquals(listOf("water", "narrow_card"), normalized.map { it.id })
+        assertEquals(BentoCardSize.EXPANDED_2X1, normalized[1].size)
+    }
+
+    @Test
+    fun `normalizeFirstCard 首张可见卡不支持整宽时提前后续整宽卡且不强改 1x1 专属卡`() {
+        val attendance = spec("chaoxing_attendance", BentoCardSize.COMPACT_1X1, setOf(BentoCardSize.COMPACT_1X1))
+        val ilife = spec(
+            "ilife",
+            BentoCardSize.EXPANDED_2X1,
+            setOf(BentoCardSize.COMPACT_1X1, BentoCardSize.EXPANDED_2X1, BentoCardSize.HERO_2X2)
+        )
+        val entries = listOf(
+            CardLayoutEntry("chaoxing_attendance", BentoCardSize.COMPACT_1X1, visible = true),
+            CardLayoutEntry("ilife", BentoCardSize.COMPACT_1X1, visible = true)
+        )
+
+        val normalized = CardLayoutCodec.normalizeFirstCard(entries, listOf(attendance, ilife))
+
+        assertEquals(listOf("ilife", "chaoxing_attendance"), normalized.map { it.id })
+        assertEquals(BentoCardSize.EXPANDED_2X1, normalized[0].size)
+        assertEquals(BentoCardSize.COMPACT_1X1, normalized[1].size)
     }
 
     @Test

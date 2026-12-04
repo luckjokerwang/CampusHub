@@ -1,6 +1,8 @@
 package com.campushub.app.ui.home.bento
 
 import com.campushub.app.core.plugin.BentoCardSize
+import com.campushub.app.core.plugin.CardSpec
+import com.campushub.app.core.settings.CardLayoutCodec
 import com.campushub.app.core.settings.CardLayoutEntry
 
 /**
@@ -22,6 +24,70 @@ internal enum class ResizeHandle {
     val growSign: Float get() = if (this == TOP || this == START) -1f else 1f
 }
 
+/** 卡片当前档位下沿横/纵单轴拉伸或收缩后的合法目标档位（null 表示该轴不可调）。 */
+internal data class AxisResizeOptions(
+    val horizontalTarget: BentoCardSize?,
+    val verticalTarget: BentoCardSize?
+)
+
+/**
+ * 严格按 `spec.supportedSizes` 计算单轴缩放目标，避免把支持尺寸误当作「列集合 × 行集合」笛卡尔积。
+ * 首卡且支持整宽时不允许横向缩到 1 列。
+ */
+internal fun computeAxisResizeOptions(
+    currentSize: BentoCardSize,
+    spec: CardSpec,
+    isFirstCard: Boolean
+): AxisResizeOptions {
+    val curCol = currentSize.colSpan
+    val curRow = currentSize.rowSpan
+    val altCol = if (curCol == 1) 2 else 1
+    val altRow = if (curRow == 1) 2 else 1
+
+    val hCandidate = BentoCardSize.of(altCol, curRow)
+    val horizontalTarget = if (
+        hCandidate in spec.supportedSizes &&
+        !(isFirstCard && altCol == 1 && spec.supportsFullWidth)
+    ) {
+        hCandidate
+    } else {
+        null
+    }
+
+    val vCandidate = BentoCardSize.of(curCol, altRow)
+    val verticalTarget = if (vCandidate in spec.supportedSizes) {
+        vCandidate
+    } else {
+        null
+    }
+
+    return AxisResizeOptions(horizontalTarget = horizontalTarget, verticalTarget = verticalTarget)
+}
+
+/**
+ * 校验将 [fromId] 拖到 [toId] 位置后是否合法：
+ * 若网格中存在支持整宽的卡，则禁止换位后把不支持整宽（如 `1×1` 专属）的卡放到首位。
+ */
+internal fun canSwapCards(
+    cards: List<CardLayoutEntry>,
+    fromId: String,
+    toId: String,
+    supportsFullWidth: (String) -> Boolean
+): Boolean {
+    if (fromId == toId) return false
+    val fromIdx = cards.indexOfFirst { it.id == fromId }
+    val toIdx = cards.indexOfFirst { it.id == toId }
+    if (fromIdx < 0 || toIdx < 0) return false
+
+    val simulated = cards.toMutableList()
+    val moved = simulated.removeAt(fromIdx)
+    simulated.add(toIdx, moved)
+
+    val newFirst = simulated.firstOrNull() ?: return true
+    val hasAnyFullWidth = simulated.any { supportsFullWidth(it.id) }
+    return supportsFullWidth(newFirst.id) || !hasAnyFullWidth
+}
+
 /**
  * 贪心装箱：按顺序在 2 列网格中寻找第一个可容纳的槽位。
  * 横跨(2×1)与竖跨(1×2)共同参与占位，因此不会出现重叠或空洞。
@@ -29,7 +95,10 @@ internal enum class ResizeHandle {
  * 算法来自旧 `BentoWidgetGrid`（已验证），此处只把输入从 `BentoCardItem` 换成
  * [CardLayoutEntry]：布局只关心 id 与尺寸。
  */
-internal fun layoutBentoGrid(cards: List<CardLayoutEntry>): List<BentoCell> {
+internal fun layoutBentoGrid(
+    cards: List<CardLayoutEntry>,
+    specFor: ((String) -> CardSpec)? = null
+): List<BentoCell> {
     val occupied = mutableListOf<BooleanArray>()
 
     fun ensure(rows: Int) {
@@ -49,12 +118,24 @@ internal fun layoutBentoGrid(cards: List<CardLayoutEntry>): List<BentoCell> {
 
     val out = mutableListOf<BentoCell>()
     cards.forEachIndexed { index, raw ->
-        // 网格里的第一张卡必须整宽（≥2×1）：桌宠趴在它上沿，它也是首页主操作区。
-        // 这里只影响渲染，不改写用户保存的尺寸（否则未接入卡进出网格时会误改布局）。
-        val card = if (index == 0 && raw.size.colSpan < 2) {
-            raw.copy(size = BentoCardSize.of(2, raw.size.rowSpan))
+        val spec = specFor?.invoke(raw.id)
+        val safeRaw = if (spec != null) {
+            val clamped = spec.clampSize(raw.size)
+            if (clamped == raw.size) raw else raw.copy(size = clamped)
         } else {
             raw
+        }
+        // 网格里的第一张卡尽量整宽（≥2×1）：桌宠趴在它上沿，它也是首页主操作区。
+        // 若传入了 spec 且该卡不支持整宽（如 1×1 专属卡），绝不强造不支持的尺寸。
+        val card = if (index == 0 && safeRaw.size.colSpan < 2) {
+            val promoted = if (spec != null) {
+                CardLayoutCodec.promoteToFullWidth(safeRaw.size, spec)
+            } else {
+                BentoCardSize.of(2, safeRaw.size.rowSpan)
+            }
+            if (promoted != null) safeRaw.copy(size = promoted) else safeRaw
+        } else {
+            safeRaw
         }
         val cs = card.size.colSpan
         val rs = card.size.rowSpan
@@ -122,7 +203,8 @@ internal fun applyResize(
     cardId: String,
     newSize: BentoCardSize,
     handle: ResizeHandle?,
-    cells: List<BentoCell>
+    cells: List<BentoCell>,
+    supportsFullWidth: (String) -> Boolean = { true }
 ): List<CardLayoutEntry> {
     val cell = cells.firstOrNull { it.entry.id == cardId } ?: return cards
     val currentSize = cell.entry.size
@@ -145,7 +227,8 @@ internal fun applyResize(
         }
     }
 
-    // 向上拉大且不在首行：移到原上方卡片之前，抢占上方行并将上卡下推
+    // 向上拉大且不在首行：移到原上方卡片之前，抢占上方行并将上卡下推。
+    // 若目标位是 index 0，仅允许支持整宽的卡片顶替首位，避免把 1 列专属卡推到首卡。
     if (handle == ResizeHandle.TOP && newSize.rowSpan > currentSize.rowSpan && cell.row > 0) {
         val topNeighbor = cells.firstOrNull {
             (it.col == cell.col || it.colSpan == 2 || cell.colSpan == 2) &&
@@ -153,7 +236,7 @@ internal fun applyResize(
         }
         if (topNeighbor != null) {
             val topIdx = list.indexOfFirst { it.id == topNeighbor.entry.id }
-            if (topIdx in list.indices && topIdx < fromIdx) {
+            if (topIdx in list.indices && topIdx < fromIdx && (topIdx > 0 || supportsFullWidth(cardId))) {
                 val item = list.removeAt(fromIdx)
                 list.add(topIdx, item.copy(size = newSize))
                 return list
