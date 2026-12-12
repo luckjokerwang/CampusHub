@@ -42,7 +42,7 @@ fun StatusChip(
         ChipTone.NEUTRAL -> palette.ink2
         ChipTone.TINT -> accent.color()
         ChipTone.DANGER -> palette.danger
-        ChipTone.LINE -> palette.ink3
+        ChipTone.LINE -> palette.ink2
         ChipTone.SURFACE_TINT -> accent.color()
     }
 

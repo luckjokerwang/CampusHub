@@ -1,5 +1,11 @@
 package com.campushub.app.ui.detail
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import java.util.Locale
@@ -168,6 +175,14 @@ private fun KpiSection(
                     }
                 }
                 highlight.progress?.let { progress ->
+                    val animProgress by animateFloatAsState(
+                        targetValue = progress.coerceIn(0f, 1f),
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "kpiProgress"
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -177,7 +192,7 @@ private fun KpiSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                                .fillMaxWidth(animProgress)
                                 .background(accent.color(), CircleShape)
                         )
                     }
@@ -205,7 +220,7 @@ private fun KpiSection(
                                 Text(
                                     text = item.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ink3
+                                    color = palette.ink2
                                 )
                                 Text(
                                     text = item.value,
@@ -257,6 +272,9 @@ private fun ChartSection(
         summary
     }
 
+    var entered by remember(bars) { mutableStateOf(false) }
+    LaunchedEffect(bars) { entered = true }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -277,12 +295,12 @@ private fun ChartSection(
                     text = displaySummary,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
-                    color = if (selectedBar != null && selectedBar.value > 0) accent.color() else palette.ink3
+                    color = if (selectedBar != null && selectedBar.value > 0) accent.color() else palette.ink2
                 )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        // 柱体固定 80dp 高，底部对齐，点击任意柱子可交互查看当天具体出水
+        // 柱体固定 80dp 高，底部对齐，入场平滑生长，点击任意柱子平滑高亮查看当天具体出水
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -292,6 +310,24 @@ private fun ChartSection(
         ) {
             bars.forEachIndexed { index, bar ->
                 val isSelected = index == selectedIndex
+                val targetFraction = (bar.value / max).toFloat().coerceIn(0.08f, 1f)
+                val barFraction by animateFloatAsState(
+                    targetValue = if (entered) targetFraction else 0.08f,
+                    animationSpec = tween(
+                        durationMillis = 360 + (index.coerceAtMost(6) * 25),
+                        easing = FastOutSlowInEasing
+                    ),
+                    label = "chartBarH_$index"
+                )
+                val barColor by animateColorAsState(
+                    targetValue = when {
+                        isSelected -> accent.color()
+                        bar.value > 0 -> accent.soft()
+                        else -> palette.fill
+                    },
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    label = "chartBarColor_$index"
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -302,15 +338,8 @@ private fun ChartSection(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .fillMaxHeight((bar.value / max).toFloat().coerceIn(0.08f, 1f))
-                            .background(
-                                when {
-                                    isSelected -> accent.color()
-                                    bar.value > 0 -> accent.soft()
-                                    else -> palette.fill
-                                },
-                                CampusTokens.Shapes.extraSmall
-                            )
+                            .fillMaxHeight(barFraction)
+                            .background(barColor, CampusTokens.Shapes.extraSmall)
                     )
                 }
             }

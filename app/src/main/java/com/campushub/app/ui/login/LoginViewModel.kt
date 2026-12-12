@@ -46,6 +46,8 @@ class LoginViewModel(
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
 
     private var submitJob: Job? = null
+    private var captchaJob: Job? = null
+    private var countdownJob: Job? = null
 
     val groups = plugin.configGroups
 
@@ -127,7 +129,8 @@ class LoginViewModel(
         val group = groups.getOrNull(_state.value.selectedGroupIndex) ?: return
         val captchaField = group.fields.find { it.type == ConfigFieldType.CAPTCHA_IMAGE } ?: return
         val smsKey = group.fields.firstOrNull { it.type == ConfigFieldType.SMS_CODE }?.key
-        viewModelScope.launch {
+        captchaJob?.cancel()
+        captchaJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     captchaLoading = true,
@@ -167,7 +170,8 @@ class LoginViewModel(
         val group = groups.getOrNull(_state.value.selectedGroupIndex) ?: return
         if (_state.value.smsCooldown > 0 || _state.value.smsSending) return
         val smsKey = group.fields.firstOrNull { it.type == ConfigFieldType.SMS_CODE }?.key
-        viewModelScope.launch {
+        captchaJob?.cancel()
+        captchaJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     smsSending = true,
@@ -197,7 +201,8 @@ class LoginViewModel(
     }
 
     private fun countdown() {
-        viewModelScope.launch {
+        countdownJob?.cancel()
+        countdownJob = viewModelScope.launch {
             while (_state.value.smsCooldown > 0) {
                 delay(1_000)
                 _state.update { it.copy(smsCooldown = (it.smsCooldown - 1).coerceAtLeast(0)) }
@@ -214,12 +219,14 @@ class LoginViewModel(
     }
 
     fun submit() {
+        if (_state.value.phase == LoginPhase.SUBMITTING) return
         val group = groups.getOrNull(_state.value.selectedGroupIndex) ?: return
         val missing = missingFields()
         if (missing.isNotEmpty()) {
             _state.update { it.copy(fieldErrors = missing) }
             return
         }
+        submitJob?.cancel()
         submitJob = viewModelScope.launch {
             _state.update {
                 it.copy(phase = LoginPhase.SUBMITTING, errorText = null, fieldErrors = emptySet())
@@ -246,12 +253,12 @@ class LoginViewModel(
         val clearCaptcha = isCaptchaError && captchaKey != null
         val clearSmsField = (clearSms || isSmsError) && smsKey != null
         val clearedValues = buildMap {
-            if (clearCaptcha && captchaKey != null) put(captchaKey, "")
-            if (clearSmsField && smsKey != null) put(smsKey, "")
+            if (isCaptchaError && captchaKey != null) put(captchaKey, "")
+            if ((clearSms || isSmsError) && smsKey != null) put(smsKey, "")
         }
         val clearedFields = buildSet {
-            if (clearCaptcha && captchaKey != null) add(captchaKey)
-            if (clearSmsField && smsKey != null) add(smsKey)
+            if (isCaptchaError && captchaKey != null) add(captchaKey)
+            if ((clearSms || isSmsError) && smsKey != null) add(smsKey)
         }
         _state.update {
             it.copy(

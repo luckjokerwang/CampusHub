@@ -31,7 +31,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
-        color = CampusTheme.palette.ink3,
+        color = CampusTheme.palette.ink2,
         modifier = modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp)
     )
 }

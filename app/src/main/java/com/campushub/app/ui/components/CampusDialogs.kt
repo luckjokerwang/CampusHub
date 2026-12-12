@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.campushub.app.ui.theme.CampusTheme
+import com.campushub.app.ui.theme.CampusTokens
 
 @Composable
 fun CampusConfirmDialog(
@@ -39,6 +40,10 @@ fun CampusConfirmDialog(
     val palette = CampusTheme.palette
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = CampusTokens.Shapes.large,
+        titleContentColor = palette.ink,
+        textContentColor = palette.ink2,
         title = { Text(title) },
         text = {
             Column {
@@ -78,6 +83,10 @@ fun <T> CampusSingleChoiceDialog(
     val palette = CampusTheme.palette
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = CampusTokens.Shapes.large,
+        titleContentColor = palette.ink,
+        textContentColor = palette.ink2,
         title = { Text(title) },
         text = {
             Column {
@@ -114,7 +123,7 @@ fun <T> CampusSingleChoiceDialog(
                     Text(
                         text = footerNote,
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.ink3
+                        color = palette.ink2
                     )
                 }
             }
@@ -135,9 +144,14 @@ fun CampusTextInputDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val palette = CampusTheme.palette
     var value by remember(title, initialValue) { mutableStateOf(initialValue) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        shape = CampusTokens.Shapes.large,
+        titleContentColor = palette.ink,
+        textContentColor = palette.ink2,
         title = { Text(title) },
         text = {
             OutlinedTextField(

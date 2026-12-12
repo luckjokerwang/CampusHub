@@ -18,10 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import com.campushub.app.ui.components.CampusIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.campushub.app.ui.components.pressable
@@ -43,7 +48,7 @@ import com.campushub.app.ui.theme.CampusTokens
 /** 标签页索引。 */
 enum class CampusTab(val label: String, val icon: ImageVector) {
     HOME("控制台", Icons.Outlined.Home),
-    PLUGINS("插件", Icons.Outlined.GridView),
+    PLUGINS("插件", CampusIcons.GridView),
     ACCOUNT("我的", Icons.Outlined.Person)
 }
 /** 通用胶囊导航栏项。 */
@@ -91,7 +96,7 @@ fun GenericCapsuleNavBar(
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 18.dp)
             .height(64.dp)
-            .cardDepth(CampusTokens.Shapes.extraLarge)
+            .cardDepth(CampusTokens.Shapes.extraLarge, raised = true)
             .background(palette.surface, CampusTokens.Shapes.extraLarge)
             .border(
                 width = 1.dp,
@@ -100,7 +105,7 @@ fun GenericCapsuleNavBar(
             )
             .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
-        // 1. 底层：顺滑滑动的背景指示胶囊（Sliding Indicator Pill）
+        // 1. 底层：同心圆角滑动指示胶囊（外 32dp - 6dp 边距 = 26dp = CircleShape）
         Box(
             modifier = Modifier
                 .fillMaxWidth(1f / count)
@@ -113,7 +118,7 @@ fun GenericCapsuleNavBar(
                     }
                     translationX = size.width * pos
                 }
-                .background(accentSoftColor, CampusTokens.Shapes.medium)
+                .background(accentSoftColor, CircleShape)
         )
 
         // 2. 顶层：图标与文字按钮行
@@ -125,7 +130,7 @@ fun GenericCapsuleNavBar(
             items.forEachIndexed { index, item ->
                 val active = index == selectedIndex
                 val tint by animateColorAsState(
-                    targetValue = if (active) accentColor else palette.ink3,
+                    targetValue = if (active) accentColor else palette.ink2,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tint_$index"
                 )
@@ -139,6 +144,10 @@ fun GenericCapsuleNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .semantics {
+                            role = Role.Tab
+                            selected = active
+                        }
                         .pressable(onClick = { onSelect(index) }, pressedScale = 0.94f)
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

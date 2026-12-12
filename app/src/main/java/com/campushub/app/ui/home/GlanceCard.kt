@@ -1,15 +1,21 @@
 package com.campushub.app.ui.home
 
 import android.content.res.Configuration
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,10 +57,13 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -95,9 +104,7 @@ import com.campushub.app.ui.theme.CampusSurfaces.cardDepth
 import com.campushub.app.ui.theme.CampusSurfaces.pageBackground
 import com.campushub.app.ui.theme.CampusTheme
 import com.campushub.app.ui.theme.CampusTokens
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
  * 一张便当盒卡片的渲染器。
@@ -165,55 +172,73 @@ fun GlanceCard(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind {
-                val radius = cornerDp.toPx()
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        listOf(tintTopState.value, tintBottomState.value)
-                    ),
-                    cornerRadius = CornerRadius(radius, radius)
-                )
+            .drawWithCache {
+                val cornerRadius = CornerRadius(cornerDp.toPx())
+                var lastTop = Color.Unspecified
+                var lastBottom = Color.Unspecified
+                var cachedBrush: Brush? = null
+                onDrawBehind {
+                    val top = tintTopState.value
+                    val bottom = tintBottomState.value
+                    if (top.alpha == 0f && bottom.alpha == 0f) return@onDrawBehind
+                    if (top != lastTop || bottom != lastBottom || cachedBrush == null) {
+                        lastTop = top
+                        lastBottom = bottom
+                        cachedBrush = Brush.verticalGradient(listOf(top, bottom))
+                    }
+                    drawRoundRect(
+                        brush = cachedBrush!!,
+                        cornerRadius = cornerRadius
+                    )
+                }
             }
             .then(borderModifier)
     ) {
-        when (size) {
-            BentoCardSize.COMPACT_1X1 -> Compact1x1Content(
-                model = model,
-                spec = spec,
-                accent = accent,
-                slots = slots,
-                largeFont = largeFont,
-                onTarget = onTarget
-            )
-            BentoCardSize.EXPANDED_2X1 -> Expanded2x1Content(
-                model = model,
-                spec = spec,
-                accent = accent,
-                slots = slots,
-                largeFont = largeFont,
-                onOpenSwitcher = { switcherOpen = true },
-                onOpenChipPicker = { chipPickerOpen = true },
-                onTarget = onTarget
-            )
-            BentoCardSize.TALL_1X2 -> Tall1x2Content(
-                model = model,
-                spec = spec,
-                accent = accent,
-                slots = slots,
-                largeFont = largeFont,
-                onOpenChipPicker = { chipPickerOpen = true },
-                onTarget = onTarget
-            )
-            BentoCardSize.HERO_2X2 -> Hero2x2Content(
-                model = model,
-                spec = spec,
-                accent = accent,
-                slots = slots,
-                largeFont = largeFont,
-                onOpenSwitcher = { switcherOpen = true },
-                onOpenChipPicker = { chipPickerOpen = true },
-                onTarget = onTarget
-            )
+        Crossfade(
+            targetState = size,
+            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+            label = "glanceSizeCrossfade"
+        ) { targetSize ->
+            val targetSlots = GlanceLayoutRules.visibleSlots(targetSize, largeFont)
+            when (targetSize) {
+                BentoCardSize.COMPACT_1X1 -> Compact1x1Content(
+                    model = model,
+                    spec = spec,
+                    accent = accent,
+                    slots = targetSlots,
+                    largeFont = largeFont,
+                    onTarget = onTarget
+                )
+                BentoCardSize.EXPANDED_2X1 -> Expanded2x1Content(
+                    model = model,
+                    spec = spec,
+                    accent = accent,
+                    slots = targetSlots,
+                    largeFont = largeFont,
+                    onOpenSwitcher = { switcherOpen = true },
+                    onOpenChipPicker = { chipPickerOpen = true },
+                    onTarget = onTarget
+                )
+                BentoCardSize.TALL_1X2 -> Tall1x2Content(
+                    model = model,
+                    spec = spec,
+                    accent = accent,
+                    slots = targetSlots,
+                    largeFont = largeFont,
+                    onOpenChipPicker = { chipPickerOpen = true },
+                    onTarget = onTarget
+                )
+                BentoCardSize.HERO_2X2 -> Hero2x2Content(
+                    model = model,
+                    spec = spec,
+                    accent = accent,
+                    slots = targetSlots,
+                    largeFont = largeFont,
+                    onOpenSwitcher = { switcherOpen = true },
+                    onOpenChipPicker = { chipPickerOpen = true },
+                    onTarget = onTarget
+                )
+            }
         }
     }
 
@@ -366,7 +391,8 @@ private fun Compact1x1Content(
                 style = action.style,
                 loading = action.busy,
                 leadingIcon = if (showIcon) WaterDroplet else null,
-                height = if (largeFont) 44.dp else 32.dp,
+                rippleLeadingIcon = showIcon && model.state == CardState.RUNNING,
+                height = if (largeFont) 44.dp else 36.dp,
                 horizontalPadding = 10.dp,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -566,6 +592,7 @@ private fun Expanded2x1Content(
                     style = action.style,
                     loading = action.busy,
                     leadingIcon = if (action.icon == ActionIcon.DROPLET) WaterDroplet else null,
+                    rippleLeadingIcon = action.icon == ActionIcon.DROPLET && model.state == CardState.RUNNING,
                     height = if (largeFont) 44.dp else 38.dp,
                     horizontalPadding = 14.dp,
                     modifier = Modifier.widthIn(min = 84.dp, max = 152.dp)
@@ -597,7 +624,7 @@ private fun Expanded2x1Content(
                                 Text(
                                     text = detail.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ink3,
+                                    color = palette.ink2,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -611,7 +638,7 @@ private fun Expanded2x1Content(
                                     Text(
                                         text = detail.label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = palette.ink3,
+                                        color = palette.ink2,
                                         maxLines = 1
                                     )
                                     Text(
@@ -757,7 +784,7 @@ private fun Tall1x2Content(
                             Text(
                                 text = detail.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.ink3,
+                                color = palette.ink2,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -786,6 +813,7 @@ private fun Tall1x2Content(
                 style = action.style,
                 loading = action.busy,
                 leadingIcon = if (showIcon) WaterDroplet else null,
+                rippleLeadingIcon = showIcon && model.state == CardState.RUNNING,
                 height = if (largeFont) 44.dp else 36.dp,
                 horizontalPadding = 10.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -977,7 +1005,7 @@ private fun Hero2x2Content(
                                         Text(
                                             text = detail.label,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = palette.ink3,
+                                            color = palette.ink2,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1015,7 +1043,7 @@ private fun Hero2x2Content(
                                 Text(
                                     text = detail.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ink3,
+                                    color = palette.ink2,
                                     maxLines = 1
                                 )
                                 Text(
@@ -1039,15 +1067,29 @@ private fun Hero2x2Content(
 
         // 底部整宽动作按钮或右对齐文字链
         if (action != null) {
-            CampusButton(
-                label = action.label,
-                onClick = { onTarget(action.target) },
-                style = action.style,
-                size = ButtonSize.MD,
-                loading = action.busy,
-                leadingIcon = if (action.icon == ActionIcon.DROPLET) WaterDroplet else null,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (action.icon == ActionIcon.DROPLET && model.state == CardState.RUNNING) {
+                CompactCardButton(
+                    label = action.label,
+                    onClick = { onTarget(action.target) },
+                    style = action.style,
+                    loading = action.busy,
+                    leadingIcon = WaterDroplet,
+                    rippleLeadingIcon = true,
+                    height = if (largeFont) 44.dp else 40.dp,
+                    horizontalPadding = 16.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                CampusButton(
+                    label = action.label,
+                    onClick = { onTarget(action.target) },
+                    style = action.style,
+                    size = ButtonSize.MD,
+                    loading = action.busy,
+                    leadingIcon = if (action.icon == ActionIcon.DROPLET) WaterDroplet else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         } else if (GlanceSlot.LINK in slots && model.link != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1099,7 +1141,7 @@ private fun CompactCardLink(
     val palette = CampusTheme.palette
     Box(
         modifier = modifier
-            .heightIn(min = 24.dp)
+            .heightIn(min = 36.dp)
             .clickableNoIndication(onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp),
         contentAlignment = Alignment.CenterEnd
@@ -1125,7 +1167,8 @@ private fun CompactCardButton(
     leadingIcon: ImageVector?,
     height: Dp,
     horizontalPadding: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rippleLeadingIcon: Boolean = false
 ) {
     val palette = CampusTheme.palette
     val container = when (style) {
@@ -1166,7 +1209,12 @@ private fun CompactCardButton(
                     color = contentColor
                 )
             } else if (leadingIcon != null) {
-                Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(14.dp))
+                DropletIconWithRipple(
+                    icon = leadingIcon,
+                    tint = contentColor,
+                    ripple = rippleLeadingIcon,
+                    iconSize = 14.dp
+                )
             }
             Text(
                 text = label,
@@ -1179,9 +1227,68 @@ private fun CompactCardButton(
     }
 }
 
+/** 出水中（RUNNING）为水滴图标叠加轻柔双圈脉冲波纹（参数来自 `CampusTokens.Motion.dropletRippleMs`）。 */
+@Composable
+private fun DropletIconWithRipple(
+    icon: ImageVector,
+    tint: Color,
+    ripple: Boolean,
+    iconSize: Dp
+) {
+    if (!ripple) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize))
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "dropletRipple")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = CampusTokens.Motion.dropletRippleMs.toInt(),
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "dropletRipplePhase"
+    )
+    Box(
+        modifier = Modifier.size(iconSize + 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val maxR = size.minDimension * 0.52f
+            val r1 = maxR * (0.35f + 0.65f * phase)
+            val a1 = (1f - phase) * 0.45f
+            drawCircle(
+                color = tint.copy(alpha = a1),
+                radius = r1,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+            val p2 = (phase + 0.5f) % 1f
+            val r2 = maxR * (0.35f + 0.65f * p2)
+            val a2 = (1f - p2) * 0.45f
+            drawCircle(
+                color = tint.copy(alpha = a2),
+                radius = r2,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+        }
+        Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize))
+    }
+}
+
 @Composable
 private fun ProgressBar(progress: Float, color: Color) {
     val palette = CampusTheme.palette
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "glanceProgress"
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1191,7 +1298,7 @@ private fun ProgressBar(progress: Float, color: Color) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .fillMaxWidth(animatedProgress)
                 .background(color, CircleShape)
         )
     }
@@ -1235,6 +1342,20 @@ private fun Modifier.runningBand(accent: Color, cornerDp: Dp): Modifier {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = hypot(size.width, size.height) / 2f
+        val colorInts = gradientColors.map { it.toArgb() }.toIntArray()
+        val baseShader = android.graphics.LinearGradient(
+            cx - radius,
+            cy,
+            cx + radius,
+            cy,
+            colorInts,
+            null,
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        val shaderMatrix = android.graphics.Matrix()
+        val rotatingBrush = object : ShaderBrush() {
+            override fun createShader(size: Size): Shader = baseShader
+        }
 
         onDrawWithContent {
             drawContent()
@@ -1248,15 +1369,11 @@ private fun Modifier.runningBand(accent: Color, cornerDp: Dp): Modifier {
                 style = innerStroke,
                 cornerRadius = corner
             )
-            val phase = phaseState.value
-            val dx = cos(phase) * radius
-            val dy = sin(phase) * radius
+            val degrees = Math.toDegrees(phaseState.value.toDouble()).toFloat()
+            shaderMatrix.setRotate(degrees, cx, cy)
+            baseShader.setLocalMatrix(shaderMatrix)
             drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = gradientColors,
-                    start = Offset(cx - dx, cy - dy),
-                    end = Offset(cx + dx, cy + dy)
-                ),
+                brush = rotatingBrush,
                 style = innerStroke,
                 cornerRadius = corner
             )

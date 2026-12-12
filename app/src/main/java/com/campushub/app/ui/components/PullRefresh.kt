@@ -3,11 +3,14 @@ package com.campushub.app.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +28,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -33,7 +39,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import com.campushub.app.ui.theme.CampusSurfaces.cardDepth
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,39 +87,45 @@ fun CampusPullRefresh(
     val thresholdPx = with(density) { 64.dp.toPx() }
     val maxDragPx = with(density) { 160.dp.toPx() }
     val headerPx = with(density) { 64.dp.toPx() }
+    val minTopPx = with(density) { 4.dp.roundToPx() }
 
     val pullOffset = remember { Animatable(0f) }
     var readyHaptic by remember { mutableStateOf(false) }
-    var completed by remember { mutableStateOf(false) }
+    val completedState = remember { mutableStateOf(false) }
+    val refreshingState = rememberUpdatedState(isRefreshing)
     val currentOnRefresh by rememberUpdatedState(onRefresh)
-    val interactionLocked by rememberUpdatedState(isRefreshing || completed)
+    val interactionLocked by rememberUpdatedState(isRefreshing || completedState.value)
 
 
-    // 只在刷新/完成态创建无限动画；IDLE 下不逐帧重组。
-    val spinAngle = rememberPullSpinAngle(active = isRefreshing || completed)
+    // 只在刷新态创建无限动画；完成态停止打转切为弹簧勾选图标，IDLE 下不逐帧重组。
+    val spinAngleState = rememberPullSpinAngle(active = isRefreshing)
 
     // 外部刷新状态驱动：进入时停在阈值位并打转，结束时显示「刷新完成」再回弹
     LaunchedEffect(isRefreshing) {
         if (isRefreshing) {
-            completed = false
+            completedState.value = false
             pullOffset.animateTo(thresholdPx, spring(stiffness = 600f))
         } else {
             if (pullOffset.value > 1f) {
-                completed = true
+                completedState.value = true
                 delay(520L)
             }
             pullOffset.animateTo(0f, spring(stiffness = 600f))
-            completed = false
+            completedState.value = false
             readyHaptic = false
         }
     }
 
-    val phase = when {
-        isRefreshing -> PullPhase.REFRESHING
-        completed -> PullPhase.COMPLETE
-        pullOffset.value >= thresholdPx -> PullPhase.READY
-        pullOffset.value > 1f -> PullPhase.PULLING
-        else -> PullPhase.IDLE
+    val phase by remember(thresholdPx) {
+        derivedStateOf {
+            when {
+                refreshingState.value -> PullPhase.REFRESHING
+                completedState.value -> PullPhase.COMPLETE
+                pullOffset.value >= thresholdPx -> PullPhase.READY
+                pullOffset.value > 1f -> PullPhase.PULLING
+                else -> PullPhase.IDLE
+            }
+        }
     }
 
     val hintText = when (phase) {
@@ -179,21 +195,27 @@ fun CampusPullRefresh(
             content = content
         )
 
-        // 顶部悬浮指示器：圆环 + 状态文案
+        // 顶部悬浮指示器：圆环 / 勾选图标 + 状态文案（位移与旋转全部延迟到 Layout/Draw 阶段）
         if (phase != PullPhase.IDLE) {
-            val progress = (pullOffset.value / thresholdPx).coerceIn(0f, 1f)
-            val ringAngle = if (isRefreshing || completed) spinAngle else progress * 280f
-            val ringProgress = when (phase) {
-                PullPhase.REFRESHING -> 0.72f
-                PullPhase.COMPLETE -> 1f
-                else -> progress
-            }
-
+            val isComplete = phase == PullPhase.COMPLETE
+            val checkPopScale by animateFloatAsState(
+                targetValue = if (isComplete) 1f else 0.55f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "pullCheckPop"
+            )
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = with(density) { (pullOffset.value - headerPx).toDp() }.coerceAtLeast(4.dp)),
+                    .offset {
+                        IntOffset(
+                            x = 0,
+                            y = (pullOffset.value - headerPx).roundToInt().coerceAtLeast(minTopPx)
+                        )
+                    },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -205,15 +227,51 @@ fun CampusPullRefresh(
                         .padding(7.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        progress = { ringProgress },
-                        modifier = Modifier
-                            .size(20.dp)
-                            .rotate(ringAngle),
-                        color = palette.water,
-                        strokeWidth = 2.5.dp,
-                        trackColor = palette.waterSoft
-                    )
+                    if (isComplete) {
+                        Canvas(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    scaleX = checkPopScale
+                                    scaleY = checkPopScale
+                                }
+                        ) {
+                            val strokeW = 2.4.dp.toPx()
+                            val path = Path().apply {
+                                moveTo(size.width * 0.22f, size.height * 0.52f)
+                                lineTo(size.width * 0.43f, size.height * 0.72f)
+                                lineTo(size.width * 0.79f, size.height * 0.30f)
+                            }
+                            drawPath(
+                                path = path,
+                                color = palette.water,
+                                style = Stroke(
+                                    width = strokeW,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                    } else {
+                        CircularProgressIndicator(
+                            progress = {
+                                if (isRefreshing) 0.72f
+                                else (pullOffset.value / thresholdPx).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    rotationZ = if (isRefreshing) {
+                                        spinAngleState.value
+                                    } else {
+                                        (pullOffset.value / thresholdPx).coerceIn(0f, 1f) * 280f
+                                    }
+                                },
+                            color = palette.water,
+                            strokeWidth = 2.5.dp,
+                            trackColor = palette.waterSoft
+                        )
+                    }
                 }
                 if (hintText.isNotEmpty()) {
                     Text(
@@ -228,12 +286,12 @@ fun CampusPullRefresh(
     }
 }
 
-/** 仅在刷新/完成态创建旋转动画；其他状态返回 0f。 */
+/** 仅在刷新/完成态创建旋转动画，返回 State 供 Draw 阶段读取；其他状态返回常量 0f。 */
 @Composable
-private fun rememberPullSpinAngle(active: Boolean): Float {
-    if (!active) return 0f
+private fun rememberPullSpinAngle(active: Boolean): State<Float> {
+    if (!active) return remember { mutableFloatStateOf(0f) }
     val spin = rememberInfiniteTransition(label = "pullSpin")
-    val angle by spin.animateFloat(
+    return spin.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -242,5 +300,4 @@ private fun rememberPullSpinAngle(active: Boolean): Float {
         ),
         label = "spinAngle"
     )
-    return angle
 }

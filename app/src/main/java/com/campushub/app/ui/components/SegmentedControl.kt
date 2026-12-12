@@ -39,6 +39,7 @@ fun SegmentedControl(
     modifier: Modifier = Modifier
 ) {
     val palette = CampusTheme.palette
+    val largeFont = LocalLargeFont.current
     val count = items.size.coerceAtLeast(1)
 
     val animatedIndexState = animateFloatAsState(
@@ -53,7 +54,7 @@ fun SegmentedControl(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(if (largeFont) 44.dp else 36.dp)
             .background(palette.fill, CampusTokens.Shapes.small)
             .padding(3.dp)
     ) {

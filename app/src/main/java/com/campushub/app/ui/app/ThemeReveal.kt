@@ -1,6 +1,6 @@
 package com.campushub.app.ui.app
 
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -58,7 +58,7 @@ import kotlin.coroutines.resume
 fun ThemeReveal(
     darkTheme: Boolean,
     origin: Offset?,
-    durationMillis: Int = 1200,
+    durationMillis: Int = 560,
     animate: Boolean = true,
     content: @Composable (Boolean) -> Unit
 ) {
@@ -75,7 +75,7 @@ fun ThemeReveal(
 fun ThemeReveal(
     darkTheme: Boolean,
     originProvider: () -> Offset?,
-    durationMillis: Int = 1200,
+    durationMillis: Int = 560,
     animate: Boolean = true,
     content: @Composable (Boolean) -> Unit
 ) {
@@ -106,14 +106,18 @@ fun ThemeReveal(
             max(holeCenter.y, view.height - holeCenter.y)
         ) + 48f
 
-        holeRadiusState.floatValue = view.resources.displayMetrics.density * 18f
+        val startRadius = view.resources.displayMetrics.density * 18f
+        holeRadiusState.floatValue = startRadius
         snapshot = bitmap
         renderedDark = darkTheme
         try {
             animate(
-                initialValue = 0f,
+                initialValue = startRadius,
                 targetValue = maxRadius,
-                animationSpec = tween(durationMillis = durationMillis, easing = LinearEasing)
+                animationSpec = tween(
+                    durationMillis = durationMillis,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                )
             ) { value, _ ->
                 holeRadiusState.floatValue = value
             }

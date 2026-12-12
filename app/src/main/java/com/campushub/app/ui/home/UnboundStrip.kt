@@ -80,7 +80,7 @@ fun UnboundStrip(
         Text(
             text = serviceName,
             style = MaterialTheme.typography.labelSmall,
-            color = palette.ink3,
+            color = palette.ink2,
             maxLines = 1
         )
     }

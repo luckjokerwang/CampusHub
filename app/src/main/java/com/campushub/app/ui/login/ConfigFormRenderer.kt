@@ -1,6 +1,5 @@
 package com.campushub.app.ui.login
 
-import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -331,6 +330,10 @@ fun ConfigFormRenderer(
     searchField?.let { field ->
         AlertDialog(
             onDismissRequest = { searchField = null },
+            containerColor = palette.surface,
+            shape = CampusTokens.Shapes.large,
+            titleContentColor = palette.ink,
+            textContentColor = palette.ink2,
             title = { Text(if (field.type == ConfigFieldType.BLE_DEVICE) "选择水表" else field.label) },
             text = {
                 Column {
@@ -354,11 +357,15 @@ fun ConfigFormRenderer(
                         Text(
                             text = searchMessage ?: "没有匹配结果",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.ink3
+                            color = palette.ink2
                         )
                     } else {
                         LazyColumn(modifier = Modifier.height(220.dp)) {
-                            items(searchOptions) { option ->
+                            items(
+                                items = searchOptions,
+                                key = { it.value },
+                                contentType = { "search_option" }
+                            ) { option ->
                                 ListRow(
                                     title = option.label,
                                     onClick = {
@@ -377,19 +384,10 @@ fun ConfigFormRenderer(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { searchField = null }) { Text("取消") }
-            },
-            containerColor = palette.surface
+            }
         )
     }
 }
 
 private fun optionsLabel(field: ConfigField, value: String): String =
     field.options.firstOrNull { it.value == value }?.label ?: value
-
-/** 供外部复用的权限常量（蓝牙扫描）。 */
-val BLE_PERMISSIONS: List<String>
-    get() = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-        listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-    } else {
-        emptyList()
-    }

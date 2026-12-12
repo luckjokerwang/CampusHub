@@ -29,11 +29,18 @@ fun Modifier.pressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        // 不弹跳：按下要「立刻到位」，回弹才需要弹性
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 1200f
-        ),
+        // 不对称弹簧：按下干脆立刻到位，松手轻弹回位
+        animationSpec = if (pressed) {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 1400f
+            )
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = 600f
+            )
+        },
         label = "pressScale"
     )
     return graphicsLayer {

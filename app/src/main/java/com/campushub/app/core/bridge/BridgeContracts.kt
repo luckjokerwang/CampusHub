@@ -20,6 +20,13 @@ data class BridgeHttpResponse(
     val transportError: String? = null
 )
 
+/** 二进制 / 流式下载响应（供 [ScopedHttpBridge] 逐跳校验重定向）。 */
+data class BridgeBinaryResponse(
+    val status: Int,
+    val headers: Map<String, String> = emptyMap(),
+    val bytes: ByteArray? = null
+)
+
 /**
  * HTTP 通信桥梁规范（对齐 @campushub/sdk HttpClient）
  */
@@ -48,6 +55,16 @@ interface HttpBridge {
     suspend fun requestBytes(url: String, headers: Map<String, String>): ByteArray? = null
 
     /**
+     * 不自动跟随重定向的二进制请求；默认回退 [requestBytes]，测试替身不必实现。
+     */
+    suspend fun requestBytesWithoutRedirects(
+        url: String,
+        headers: Map<String, String>
+    ): BridgeBinaryResponse? = requestBytes(url, headers)?.let {
+        BridgeBinaryResponse(status = 200, bytes = it)
+    }
+
+    /**
      * 把 [url] 流式下载到 [target]，返回是否成功。
      *
      * 大文件（应用内更新的 10 MB 安装包）必须走这里而不是 [requestBytes]：
@@ -66,6 +83,19 @@ interface HttpBridge {
         target.writeBytes(bytes)
         onProgress(bytes.size.toLong(), bytes.size.toLong())
         return true
+    }
+
+    /**
+     * 不自动跟随重定向的流式下载；默认回退 [downloadTo]，测试替身不必实现。
+     */
+    suspend fun downloadToWithoutRedirects(
+        url: String,
+        target: java.io.File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): BridgeBinaryResponse = if (downloadTo(url, target, onProgress)) {
+        BridgeBinaryResponse(status = 200)
+    } else {
+        BridgeBinaryResponse(status = -1)
     }
 }
 
@@ -113,6 +143,24 @@ class ScopedHttpBridge(
             }
         }
 
+    private fun hostOf(url: String): String? =
+        runCatching { java.net.URI(url).host?.lowercase()?.takeIf(String::isNotBlank) }.getOrNull()
+
+    private fun stripSensitiveHeadersIfCrossHost(
+        fromUrl: String,
+        toUrl: String,
+        headers: Map<String, String>?
+    ): Map<String, String>? {
+        if (headers.isNullOrEmpty()) return headers
+        val fromHost = hostOf(fromUrl)
+        val toHost = hostOf(toUrl)
+        if (fromHost != null && toHost != null && fromHost == toHost) return headers
+        return headers.filterKeys { key ->
+            !key.equals("Authorization", ignoreCase = true) &&
+                !key.equals("Cookie", ignoreCase = true)
+        }.ifEmpty { null }
+    }
+
     override suspend fun request(
         method: String,
         url: String,
@@ -123,6 +171,7 @@ class ScopedHttpBridge(
         var currentMethod = method.uppercase()
         var currentUrl = url
         var currentBody = body
+        var currentHeaders = headers
         var hops = 0
         while (true) {
             validateUrl(currentUrl)?.let { reason ->
@@ -132,7 +181,7 @@ class ScopedHttpBridge(
                 method = currentMethod,
                 url = currentUrl,
                 body = currentBody,
-                headers = headers,
+                headers = currentHeaders,
                 timeoutSeconds = timeoutSeconds
             )
             if (response.status !in REDIRECT_STATUS_CODES) {
@@ -158,6 +207,7 @@ class ScopedHttpBridge(
             validateUrl(nextUrl)?.let { reason ->
                 return BridgeHttpResponse(status = -1, transportError = reason)
             }
+            currentHeaders = stripSensitiveHeadersIfCrossHost(currentUrl, nextUrl, currentHeaders)
             if (response.status == 303 ||
                 ((response.status == 301 || response.status == 302) && currentMethod == "POST")
             ) {
@@ -183,8 +233,41 @@ class ScopedHttpBridge(
     }
 
     override suspend fun requestBytes(url: String, headers: Map<String, String>): ByteArray? {
+        var currentUrl = url
+        var currentHeaders: Map<String, String> = headers
+        var hops = 0
+        while (true) {
+            if (validateUrl(currentUrl) != null) return null
+            val response = delegate.requestBytesWithoutRedirects(currentUrl, currentHeaders) ?: return null
+            if (response.status !in REDIRECT_STATUS_CODES) {
+                return if (response.status in 200..299) {
+                    response.bytes?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            }
+            val location = response.headers.entries
+                .firstOrNull { it.key.equals("Location", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            if (hops >= maxRedirects) return null
+            val nextUrl = runCatching {
+                java.net.URI(currentUrl).resolve(location).toString()
+            }.getOrNull() ?: return null
+            if (validateUrl(nextUrl) != null) return null
+            currentHeaders = stripSensitiveHeadersIfCrossHost(currentUrl, nextUrl, currentHeaders).orEmpty()
+            currentUrl = nextUrl
+            hops++
+        }
+    }
+
+    override suspend fun requestBytesWithoutRedirects(
+        url: String,
+        headers: Map<String, String>
+    ): BridgeBinaryResponse? {
         if (validateUrl(url) != null) return null
-        return delegate.requestBytes(url, headers)
+        return delegate.requestBytesWithoutRedirects(url, headers)
     }
 
     override suspend fun downloadTo(
@@ -192,8 +275,36 @@ class ScopedHttpBridge(
         target: java.io.File,
         onProgress: (Long, Long) -> Unit
     ): Boolean {
-        if (validateUrl(url) != null) return false
-        return delegate.downloadTo(url, target, onProgress)
+        var currentUrl = url
+        var hops = 0
+        while (true) {
+            if (validateUrl(currentUrl) != null) return false
+            val response = delegate.downloadToWithoutRedirects(currentUrl, target, onProgress)
+            if (response.status !in REDIRECT_STATUS_CODES) {
+                return response.status in 200..299
+            }
+            val location = response.headers.entries
+                .firstOrNull { it.key.equals("Location", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: return false
+            if (hops >= maxRedirects) return false
+            val nextUrl = runCatching {
+                java.net.URI(currentUrl).resolve(location).toString()
+            }.getOrNull() ?: return false
+            if (validateUrl(nextUrl) != null) return false
+            currentUrl = nextUrl
+            hops++
+        }
+    }
+
+    override suspend fun downloadToWithoutRedirects(
+        url: String,
+        target: java.io.File,
+        onProgress: (Long, Long) -> Unit
+    ): BridgeBinaryResponse {
+        if (validateUrl(url) != null) return BridgeBinaryResponse(status = -1)
+        return delegate.downloadToWithoutRedirects(url, target, onProgress)
     }
 
     private companion object {

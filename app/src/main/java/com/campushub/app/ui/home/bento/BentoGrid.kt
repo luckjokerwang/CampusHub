@@ -1,9 +1,11 @@
 package com.campushub.app.ui.home.bento
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,6 +13,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +31,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -131,16 +136,18 @@ private val ResizeHandle.description: String
 private fun BentoGrid(
     cells: List<BentoCell>,
     rowCount: Int,
+    onUnitWidthMeasured: (Int) -> Unit,
     modifier: Modifier = Modifier,
     largeFont: Boolean = false,
     preview: BentoResizePreview? = null,
-    content: @Composable (BentoCell) -> Unit
+    content: @Composable (Int, BentoCell) -> Unit
 ) {
-    Layout(content = { cells.forEach { content(it) } }, modifier = modifier.fillMaxWidth()) { measurables, constraints ->
+    Layout(content = { cells.forEachIndexed { index, cell -> content(index, cell) } }, modifier = modifier.fillMaxWidth()) { measurables, constraints ->
         val gap = CampusTokens.Space.gridGap.roundToPx()
         val unitH = CampusTokens.Card.unitHeight.roundToPx()
         val width = constraints.maxWidth
         val unitW = (width - gap) / 2
+        onUnitWidthMeasured(unitW)
 
         val rowHeights = IntArray(rowCount.coerceAtLeast(0)) { unitH }
 
@@ -234,7 +241,7 @@ fun InteractiveBentoSection(
     val cardBounds = remember { HashMap<String, Rect>() }
     val animScope = rememberCoroutineScope()
     var draggingCardId by remember { mutableStateOf<String?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    val dragOffsetState = remember { mutableStateOf(Offset.Zero) }
     var dropTargetId by remember { mutableStateOf<String?>(null) }
 
     var resizingId by remember { mutableStateOf<String?>(null) }
@@ -261,182 +268,231 @@ fun InteractiveBentoSection(
         }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val density = LocalDensity.current
-        val gapPx = with(density) { CampusTokens.Space.gridGap.roundToPx() }
-        val unitHpx = with(density) { CampusTokens.Card.unitHeight.roundToPx() }
-        val unitWpx = with(density) { ((maxWidth - CampusTokens.Space.gridGap) / 2).roundToPx() }
-        val hitSlopPx = with(density) { 10.dp.toPx() }
-        val wideW = unitWpx * 2 + gapPx
-        val tallH = unitHpx * 2 + gapPx
+    val density = LocalDensity.current
+    val gapPx = with(density) { CampusTokens.Space.gridGap.roundToPx() }
+    val unitHpx = with(density) { CampusTokens.Card.unitHeight.roundToPx() }
+    val hitSlopPx = with(density) { 10.dp.toPx() }
+    val tallH = unitHpx * 2 + gapPx
+    // 非 Snapshot 状态记录最新测得的单格宽度，供拖拽缩放与 Draw 阶段位移动画按需读取，无需 BoxWithConstraints 子组合。
+    val measuredUnitWRef = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    fun currentUnitWpx(): Int = measuredUnitWRef.get().coerceAtLeast(1)
+    fun currentWideW(): Int = currentUnitWpx() * 2 + gapPx
 
-        Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (rowCount > 0) {
+            val preview = resizingId?.let { id ->
+                val ox = when {
+                    activeHandle == ResizeHandle.START && resizeW > resizeBaseW.toInt() -> -(resizeW - resizeBaseW.toInt())
+                    else -> 0
+                }
+                val oy = when {
+                    activeHandle == ResizeHandle.TOP && resizeH > resizeBaseH.toInt() -> -(resizeH - resizeBaseH.toInt())
+                    else -> 0
+                }
+                BentoResizePreview(id, resizeW, resizeH, offsetX = ox, offsetY = oy)
+            }
 
-            if (rowCount > 0) {
-                val preview = resizingId?.let { id ->
-                    val ox = when {
-                        activeHandle == ResizeHandle.START && resizeW > resizeBaseW.toInt() -> -(resizeW - resizeBaseW.toInt())
-                        else -> 0
-                    }
-                    val oy = when {
-                        activeHandle == ResizeHandle.TOP && resizeH > resizeBaseH.toInt() -> -(resizeH - resizeBaseH.toInt())
-                        else -> 0
-                    }
-                    BentoResizePreview(id, resizeW, resizeH, offsetX = ox, offsetY = oy)
+            val firstCardId = currentCards.firstOrNull()?.id
+            BentoGrid(
+                cells = cells,
+                rowCount = rowCount,
+                onUnitWidthMeasured = { measuredUnitWRef.set(it) },
+                largeFont = largeFont,
+                preview = preview
+            ) { index, cell ->
+                val cardId = cell.entry.id
+                val spec = specFor(cardId)
+                val isDragging = draggingCardId == cardId
+                val isResizing = resizingId == cardId
+                val isFirstCard = cardId == firstCardId
+                val minColSpan = if (isFirstCard && spec.supportsFullWidth) 2 else 1
+
+                val effectiveSize = if (isResizing) {
+                    val unitWpx = currentUnitWpx()
+                    val wideW = currentWideW()
+                    val candidateCol = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
+                    val candidateRow = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
+                    val clampedCol = maxOf(minColSpan, candidateCol)
+                    val candidate = BentoCardSize.of(clampedCol, candidateRow)
+                    if (candidate in spec.supportedSizes) candidate else cell.entry.size
+                } else {
+                    cell.entry.size
                 }
 
-                val firstCardId = currentCards.firstOrNull()?.id
-                BentoGrid(
-                    cells = cells,
-                    rowCount = rowCount,
-                    largeFont = largeFont,
-                    preview = preview
-                ) { cell ->
-                    val cardId = cell.entry.id
-                    val spec = specFor(cardId)
-                    val isDragging = draggingCardId == cardId
-                    val isResizing = resizingId == cardId
-                    val isFirstCard = cardId == firstCardId
-                    val minColSpan = if (isFirstCard && spec.supportsFullWidth) 2 else 1
-
-                    val effectiveSize = if (isResizing) {
-                        val candidateCol = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
-                        val candidateRow = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
-                        val clampedCol = maxOf(minColSpan, candidateCol)
-                        val candidate = BentoCardSize.of(clampedCol, candidateRow)
-                        if (candidate in spec.supportedSizes) candidate else cell.entry.size
-                    } else {
-                        cell.entry.size
-                    }
-
-                    val targetX = cell.col * (unitWpx + gapPx)
-                    val targetY = cell.row * (unitHpx + gapPx)
-
-                    InteractiveBentoCard(
-                        entry = cell.entry,
-                        // 入场错峰：每张卡按网格顺序延后 40ms，最多 320ms
-                        entranceIndex = cells.indexOf(cell),
-                        glance = glanceFor(cardId),
-                        spec = spec,
-                        col = cell.col,
-                        row = cell.row,
-                        targetX = targetX,
-                        targetY = targetY,
-                        isFirstCard = isFirstCard,
-                        effectiveSize = effectiveSize,
-                        modifier = Modifier.fillMaxSize(),
-                        isEditMode = isEditMode,
-                        isDragging = isDragging,
-                        isResizing = isResizing,
-                        isDropTarget = dropTargetId == cardId && draggingCardId != cardId,
-                        dragOffset = if (isDragging) dragOffset else Offset.Zero,
-                        onBoundsChanged = { rect ->
-                            cardBounds[cardId] = rect
-                            if (onFirstCardBounds != null && isFirstCard) {
-                                onFirstCardBounds(rect)
-                            }
-                        },
-                        onTap = { glanceFor(cardId).tapTarget?.let { onTarget(cardId, it) } },
-                        onExitEditMode = onExitEditMode,
-                        onLongPressWake = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onEnterEditMode()
-                        },
-                        onDragStart = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (!isEditMode) onEnterEditMode()
-                            draggingCardId = cardId
-                            dragOffset = Offset.Zero
-                            dropTargetId = null
-                        },
-                        onDragDelta = { delta ->
-                            dragOffset += delta
-                            val currentRect = cardBounds[cardId]
-                            if (currentRect != null) {
-                                val probePoint = currentRect.center + dragOffset
-                                val hit = cardBounds.entries.firstOrNull { (otherId, rect) ->
-                                    otherId != cardId &&
-                                        rect.inflate(hitSlopPx).contains(probePoint) &&
-                                        canSwapCards(currentCards, cardId, otherId) { id ->
-                                            specFor(id).supportsFullWidth
-                                        }
-                                }?.key
-                                if (hit != dropTargetId) {
-                                    dropTargetId = hit
-                                    if (hit != null) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                InteractiveBentoCard(
+                    entry = cell.entry,
+                    // 入场错峰：每张卡按网格顺序延后 40ms，最多 320ms
+                    entranceIndex = index,
+                    glance = glanceFor(cardId),
+                    spec = spec,
+                    col = cell.col,
+                    row = cell.row,
+                    unitWProvider = ::currentUnitWpx,
+                    gapPx = gapPx,
+                    unitHpx = unitHpx,
+                    isFirstCard = isFirstCard,
+                    trackBounds = isEditMode || (isFirstCard && onFirstCardBounds != null),
+                    effectiveSize = effectiveSize,
+                    modifier = Modifier.fillMaxSize(),
+                    isEditMode = isEditMode,
+                    isDragging = isDragging,
+                    isResizing = isResizing,
+                    isDropTarget = dropTargetId == cardId && draggingCardId != cardId,
+                    dragOffsetProvider = { if (isDragging) dragOffsetState.value else Offset.Zero },
+                    onBoundsChanged = { rect ->
+                        cardBounds[cardId] = rect
+                        if (onFirstCardBounds != null && isFirstCard) {
+                            onFirstCardBounds(rect)
+                        }
+                    },
+                    onTap = { glanceFor(cardId).tapTarget?.let { onTarget(cardId, it) } },
+                    onExitEditMode = onExitEditMode,
+                    onLongPressWake = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onEnterEditMode()
+                    },
+                    onDragStart = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (!isEditMode) onEnterEditMode()
+                        draggingCardId = cardId
+                        dragOffsetState.value = Offset.Zero
+                        dropTargetId = null
+                    },
+                    onDragDelta = { delta ->
+                        val nextOffset = dragOffsetState.value + delta
+                        dragOffsetState.value = nextOffset
+                        val currentRect = cardBounds[cardId]
+                        if (currentRect != null) {
+                            val probePoint = currentRect.center + nextOffset
+                            val hit = cardBounds.entries.firstOrNull { (otherId, rect) ->
+                                otherId != cardId &&
+                                    rect.inflate(hitSlopPx).contains(probePoint) &&
+                                    canSwapCards(currentCards, cardId, otherId) { id ->
+                                        specFor(id).supportsFullWidth
                                     }
+                            }?.key
+                            if (hit != dropTargetId) {
+                                dropTargetId = hit
+                                if (hit != null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             }
-                        },
-                        onDragEnd = {
-                            val target = dropTargetId
-                            draggingCardId = null
-                            dragOffset = Offset.Zero
-                            dropTargetId = null
-                            if (target != null &&
-                                canSwapCards(currentCards, cardId, target) { id ->
-                                    specFor(id).supportsFullWidth
-                                }
-                            ) {
-                                onSwapCards(cardId, target)
+                        }
+                    },
+                    onDragEnd = {
+                        val target = dropTargetId
+                        draggingCardId = null
+                        dragOffsetState.value = Offset.Zero
+                        dropTargetId = null
+                        if (target != null &&
+                            canSwapCards(currentCards, cardId, target) { id ->
+                                specFor(id).supportsFullWidth
                             }
-                        },
-                        onResizeStart = { handle ->
-                            activeHandle = handle
-                            val baseW = if (cell.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
-                            val baseH = if (cell.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
-                            resizeBaseW = baseW
-                            resizeBaseH = baseH
-                            resizeWFloat = baseW
-                            resizeHFloat = baseH
-                            resizingId = cardId
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        },
-                        onResizeDelta = { deltaSigned ->
-                            val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
-                            val validCols = buildSet {
-                                add(cell.entry.size.colSpan)
-                                axis.horizontalTarget?.let { add(it.colSpan) }
-                            }
-                            val validRows = buildSet {
-                                add(cell.entry.size.rowSpan)
-                                axis.verticalTarget?.let { add(it.rowSpan) }
-                            }
-                            val minW = (if (1 in validCols) unitWpx else wideW).toFloat()
-                            val maxW = (if (2 in validCols) wideW else unitWpx).toFloat()
-                            val minH = (if (1 in validRows) unitHpx else tallH).toFloat()
-                            val maxH = (if (2 in validRows) tallH else unitHpx).toFloat()
+                        ) {
+                            onSwapCards(cardId, target)
+                        }
+                    },
+                    onResizeStart = { handle ->
+                        val unitWpx = currentUnitWpx()
+                        val wideW = currentWideW()
+                        activeHandle = handle
+                        val baseW = if (cell.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                        val baseH = if (cell.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+                        resizeBaseW = baseW
+                        resizeBaseH = baseH
+                        resizeWFloat = baseW
+                        resizeHFloat = baseH
+                        resizingId = cardId
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onResizeDelta = { deltaSigned ->
+                        val unitWpx = currentUnitWpx()
+                        val wideW = currentWideW()
+                        val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
+                        val validCols = buildSet {
+                            add(cell.entry.size.colSpan)
+                            axis.horizontalTarget?.let { add(it.colSpan) }
+                        }
+                        val validRows = buildSet {
+                            add(cell.entry.size.rowSpan)
+                            axis.verticalTarget?.let { add(it.rowSpan) }
+                        }
+                        val minW = (if (1 in validCols) unitWpx else wideW).toFloat()
+                        val maxW = (if (2 in validCols) wideW else unitWpx).toFloat()
+                        val minH = (if (1 in validRows) unitHpx else tallH).toFloat()
+                        val maxH = (if (2 in validRows) tallH else unitHpx).toFloat()
 
-                            if (activeHandle?.isHorizontal == true) {
-                                val next = resizeWFloat + deltaSigned
-                                resizeWFloat = when {
-                                    next < minW -> minW - (minW - next) * 0.35f
-                                    next > maxW -> maxW + (next - maxW) * 0.35f
-                                    else -> next
-                                }
-                            } else {
-                                val next = resizeHFloat + deltaSigned
-                                resizeHFloat = when {
-                                    next < minH -> minH - (minH - next) * 0.35f
-                                    next > maxH -> maxH + (next - maxH) * 0.35f
-                                    else -> next
-                                }
+                        if (activeHandle?.isHorizontal == true) {
+                            val next = resizeWFloat + deltaSigned
+                            resizeWFloat = when {
+                                next < minW -> minW - (minW - next) * 0.35f
+                                next > maxW -> maxW + (next - maxW) * 0.35f
+                                else -> next
                             }
-                        },
-                        onResizeEnd = {
-                            val colSpan = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
-                            val rowSpan = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
-                            val finalColSpan = maxOf(minColSpan, colSpan)
-                            val target = BentoCardSize.of(finalColSpan, rowSpan)
-                            val finalTarget = if (target in spec.supportedSizes) target else cell.entry.size
-                            val targetW = if (finalTarget.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
-                            val targetH = if (finalTarget.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+                        } else {
+                            val next = resizeHFloat + deltaSigned
+                            resizeHFloat = when {
+                                next < minH -> minH - (minH - next) * 0.35f
+                                next > maxH -> maxH + (next - maxH) * 0.35f
+                                else -> next
+                            }
+                        }
+                    },
+                    onResizeEnd = {
+                        val unitWpx = currentUnitWpx()
+                        val wideW = currentWideW()
+                        val colSpan = if (resizeWFloat > (unitWpx + wideW) / 2f) 2 else 1
+                        val rowSpan = if (resizeHFloat > (unitHpx + tallH) / 2f) 2 else 1
+                        val finalColSpan = maxOf(minColSpan, colSpan)
+                        val target = BentoCardSize.of(finalColSpan, rowSpan)
+                        val finalTarget = if (target in spec.supportedSizes) target else cell.entry.size
+                        val targetW = if (finalTarget.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                        val targetH = if (finalTarget.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
 
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        animScope.launch {
+                            val startW = resizeWFloat
+                            val startH = resizeHFloat
+                            animate(
+                                initialValue = 0f,
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) { progress, _ ->
+                                resizeWFloat = startW + (targetW - startW) * progress
+                                resizeHFloat = startH + (targetH - startH) * progress
+                            }
+                            val nextCards = applyResize(
+                                cards = currentCards,
+                                cardId = cardId,
+                                newSize = finalTarget,
+                                handle = activeHandle,
+                                cells = cells,
+                                supportsFullWidth = { id -> specFor(id).supportsFullWidth }
+                            )
+                            val normalizedNext = CardLayoutCodec.normalizeFirstCard(
+                                nextCards,
+                                currentCards.map { specFor(it.id) }
+                            )
+                            localLayoutOverride = normalizedNext
+                            if (onUpdateLayout != null) {
+                                onUpdateLayout(normalizedNext)
+                            } else if (finalTarget != cell.entry.size) {
+                                onSetCardSize(cardId, finalTarget)
+                            }
+                            resizingId = null
+                            activeHandle = null
+                        }
+                    },
+                    onResizeCancel = {
+                        val baseW = resizeBaseW
+                        val baseH = resizeBaseH
+                        if (resizingId != null && (resizeWFloat != baseW || resizeHFloat != baseH)) {
+                            val startW = resizeWFloat
+                            val startH = resizeHFloat
                             animScope.launch {
-                                val startW = resizeWFloat
-                                val startH = resizeHFloat
                                 animate(
                                     initialValue = 0f,
                                     targetValue = 1f,
@@ -445,37 +501,37 @@ fun InteractiveBentoSection(
                                         stiffness = Spring.StiffnessMediumLow
                                     )
                                 ) { progress, _ ->
-                                    resizeWFloat = startW + (targetW - startW) * progress
-                                    resizeHFloat = startH + (targetH - startH) * progress
-                                }
-                                val nextCards = applyResize(
-                                    cards = currentCards,
-                                    cardId = cardId,
-                                    newSize = finalTarget,
-                                    handle = activeHandle,
-                                    cells = cells,
-                                    supportsFullWidth = { id -> specFor(id).supportsFullWidth }
-                                )
-                                val normalizedNext = CardLayoutCodec.normalizeFirstCard(
-                                    nextCards,
-                                    currentCards.map { specFor(it.id) }
-                                )
-                                localLayoutOverride = normalizedNext
-                                if (onUpdateLayout != null) {
-                                    onUpdateLayout(normalizedNext)
-                                } else if (finalTarget != cell.entry.size) {
-                                    onSetCardSize(cardId, finalTarget)
+                                    resizeWFloat = startW + (baseW - startW) * progress
+                                    resizeHFloat = startH + (baseH - startH) * progress
                                 }
                                 resizingId = null
                                 activeHandle = null
                             }
-                        },
-                        onResizeCancel = {
-                            val baseW = resizeBaseW
-                            val baseH = resizeBaseH
-                            if (resizingId != null && (resizeWFloat != baseW || resizeHFloat != baseH)) {
-                                val startW = resizeWFloat
-                                val startH = resizeHFloat
+                        } else {
+                            resizingId = null
+                            activeHandle = null
+                        }
+                    },
+                    onResizeTap = { handle ->
+                        if (resizingId == null) {
+                            val unitWpx = currentUnitWpx()
+                            val wideW = currentWideW()
+                            val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
+                            val target = if (handle.isHorizontal) axis.horizontalTarget else axis.verticalTarget
+                            if (target != null && target != cell.entry.size) {
+                                val baseW = if (cell.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                                val baseH = if (cell.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+                                val targetW = if (target.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
+                                val targetH = if (target.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
+
+                                activeHandle = handle
+                                resizeBaseW = baseW
+                                resizeBaseH = baseH
+                                resizeWFloat = baseW
+                                resizeHFloat = baseH
+                                resizingId = cardId
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
                                 animScope.launch {
                                     animate(
                                         initialValue = 0f,
@@ -485,75 +541,36 @@ fun InteractiveBentoSection(
                                             stiffness = Spring.StiffnessMediumLow
                                         )
                                     ) { progress, _ ->
-                                        resizeWFloat = startW + (baseW - startW) * progress
-                                        resizeHFloat = startH + (baseH - startH) * progress
+                                        resizeWFloat = baseW + (targetW - baseW) * progress
+                                        resizeHFloat = baseH + (targetH - baseH) * progress
+                                    }
+                                    val nextCards = applyResize(
+                                        cards = currentCards,
+                                        cardId = cardId,
+                                        newSize = target,
+                                        handle = handle,
+                                        cells = cells,
+                                        supportsFullWidth = { id -> specFor(id).supportsFullWidth }
+                                    )
+                                    val normalizedNext = CardLayoutCodec.normalizeFirstCard(
+                                        nextCards,
+                                        currentCards.map { specFor(it.id) }
+                                    )
+                                    localLayoutOverride = normalizedNext
+                                    if (onUpdateLayout != null) {
+                                        onUpdateLayout(normalizedNext)
+                                    } else {
+                                        onSetCardSize(cardId, target)
                                     }
                                     resizingId = null
                                     activeHandle = null
                                 }
-                            } else {
-                                resizingId = null
-                                activeHandle = null
                             }
-                        },
-                        onResizeTap = { handle ->
-                            if (resizingId == null) {
-                                val axis = computeAxisResizeOptions(cell.entry.size, spec, isFirstCard)
-                                val target = if (handle.isHorizontal) axis.horizontalTarget else axis.verticalTarget
-                                if (target != null && target != cell.entry.size) {
-                                    val baseW = if (cell.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
-                                    val baseH = if (cell.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
-                                    val targetW = if (target.colSpan == 1) unitWpx.toFloat() else wideW.toFloat()
-                                    val targetH = if (target.rowSpan == 1) unitHpx.toFloat() else tallH.toFloat()
-
-                                    activeHandle = handle
-                                    resizeBaseW = baseW
-                                    resizeBaseH = baseH
-                                    resizeWFloat = baseW
-                                    resizeHFloat = baseH
-                                    resizingId = cardId
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-
-                                    animScope.launch {
-                                        animate(
-                                            initialValue = 0f,
-                                            targetValue = 1f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        ) { progress, _ ->
-                                            resizeWFloat = baseW + (targetW - baseW) * progress
-                                            resizeHFloat = baseH + (targetH - baseH) * progress
-                                        }
-                                        val nextCards = applyResize(
-                                            cards = currentCards,
-                                            cardId = cardId,
-                                            newSize = target,
-                                            handle = handle,
-                                            cells = cells,
-                                            supportsFullWidth = { id -> specFor(id).supportsFullWidth }
-                                        )
-                                        val normalizedNext = CardLayoutCodec.normalizeFirstCard(
-                                            nextCards,
-                                            currentCards.map { specFor(it.id) }
-                                        )
-                                        localLayoutOverride = normalizedNext
-                                        if (onUpdateLayout != null) {
-                                            onUpdateLayout(normalizedNext)
-                                        } else {
-                                            onSetCardSize(cardId, target)
-                                        }
-                                        resizingId = null
-                                        activeHandle = null
-                                    }
-                                }
-                            }
-                        },
-                        onHide = { onHideCard(cardId) },
-                        onTarget = { target -> onTarget(cardId, target) }
-                    )
-                }
+                        }
+                    },
+                    onHide = { onHideCard(cardId) },
+                    onTarget = { target -> onTarget(cardId, target) }
+                )
             }
         }
     }
@@ -563,7 +580,7 @@ fun InteractiveBentoSection(
  * 贴边缩放圆点：视觉上被卡片边框一分为二，支持拖动拉伸与轻点一步切换档位。
  */
 @Composable
-private fun BoxScope.ResizeDot(
+private fun ResizeDot(
     handle: ResizeHandle,
     onTap: () -> Unit,
     onStart: () -> Unit,
@@ -573,7 +590,6 @@ private fun BoxScope.ResizeDot(
 ) {
     val palette = CampusTheme.palette
     val touchSize = 36.dp
-    val halfTouch = touchSize / 2
     val dotSize = 14.dp
     val horizontal = handle.isHorizontal
     val growSign = handle.growSign
@@ -586,11 +602,6 @@ private fun BoxScope.ResizeDot(
 
     Box(
         modifier = Modifier
-            .align(handle.alignment)
-            .offset(
-                x = if (horizontal) halfTouch * growSign else 0.dp,
-                y = if (horizontal) 0.dp else halfTouch * growSign
-            )
             .size(touchSize)
             .systemGestureExclusion()
             .semantics {
@@ -662,16 +673,18 @@ private fun InteractiveBentoCard(
     spec: CardSpec,
     col: Int,
     row: Int,
-    targetX: Int,
-    targetY: Int,
+    unitWProvider: () -> Int,
+    gapPx: Int,
+    unitHpx: Int,
     isFirstCard: Boolean,
+    trackBounds: Boolean,
     effectiveSize: BentoCardSize,
     modifier: Modifier,
     isEditMode: Boolean,
     isDragging: Boolean,
     isResizing: Boolean,
     isDropTarget: Boolean,
-    dragOffset: Offset,
+    dragOffsetProvider: () -> Offset,
     onBoundsChanged: (Rect) -> Unit,
     onTap: () -> Unit,
     onExitEditMode: () -> Unit,
@@ -753,37 +766,43 @@ private fun InteractiveBentoCard(
                 )
             }
     }
-    val animTargetX by animateFloatAsState(
-        targetValue = targetX.toFloat(),
+    val animCol by animateFloatAsState(
+        targetValue = col.toFloat(),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
-        label = "animTargetX_${entry.id}"
+        label = "animCol_${entry.id}"
     )
-    val animTargetY by animateFloatAsState(
-        targetValue = targetY.toFloat(),
+    val animRow by animateFloatAsState(
+        targetValue = row.toFloat(),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
-        label = "animTargetY_${entry.id}"
+        label = "animRow_${entry.id}"
     )
+
+    val boundsModifier = if (trackBounds) {
+        Modifier.onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .zIndex(if (isDragging || isResizing) 100f else 1f)
-            .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .then(boundsModifier)
             .graphicsLayer {
                 val shiftX = when {
-                    isDragging -> dragOffset.x
+                    isDragging -> dragOffsetProvider().x
                     isResizing -> 0f
-                    else -> animTargetX - targetX
+                    else -> (animCol - col) * (unitWProvider() + gapPx)
                 }
                 val shiftY = when {
-                    isDragging -> dragOffset.y
+                    isDragging -> dragOffsetProvider().y
                     isResizing -> 0f
-                    else -> animTargetY - targetY
+                    else -> (animRow - row) * (unitHpx + gapPx)
                 }
                 translationX = shiftX
                 translationY = shiftY + (1f - entrance.value) * risePx
@@ -829,94 +848,153 @@ private fun InteractiveBentoCard(
             )
         }
 
-        if (isEditMode) {
-            // 移除按钮：编辑态才出现，点一次把卡片收进插件页「可添加」
+        val editPopEnter = scaleIn(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        ) + fadeIn(tween(150))
+        val editPopExit = scaleOut(tween(120)) + fadeOut(tween(120))
+
+        // 移除按钮：视觉维持 24dp，点击热区扩至 36dp（对齐 minTouch）
+        AnimatedVisibility(
+            visible = isEditMode,
+            enter = editPopEnter,
+            exit = editPopExit,
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(24.dp)
-                    .background(palette.surface, CircleShape)
-                    .border(1.dp, palette.line, CircleShape)
+                    .size(36.dp)
                     .semantics { contentDescription = "从首页移除 ${spec.title}" }
                     .pointerInput(entry.id) {
                         detectTapGestures { onHide() }
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "×", color = palette.danger, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .background(palette.surface, CircleShape)
+                        .border(1.dp, palette.line, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = "×", color = palette.danger, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
+        }
 
-            val axis = computeAxisResizeOptions(
+        val axis = remember(entry.size, spec, isFirstCard) {
+            computeAxisResizeOptions(
                 currentSize = entry.size,
                 spec = spec,
                 isFirstCard = isFirstCard
             )
-
-            val canGrowH = entry.size.colSpan == 1 && axis.horizontalTarget?.colSpan == 2
-            val canShrinkH = entry.size.colSpan == 2 && axis.horizontalTarget?.colSpan == 1
-
-            val canGrowV = entry.size.rowSpan == 1 && axis.verticalTarget?.rowSpan == 2
-            val canShrinkV = entry.size.rowSpan == 2 && axis.verticalTarget?.rowSpan == 1
-
-            val showStart = (canGrowH && col == 1) || canShrinkH
-            val showEnd = (canGrowH && col == 0) || canShrinkH
-            val showTop = (canGrowV && row > 0) || canShrinkV
-            val showBottom = canGrowV || canShrinkV
-
-            if (showTop) {
-                ResizeDot(
-                    handle = ResizeHandle.TOP,
-                    onTap = { onResizeTap(ResizeHandle.TOP) },
-                    onStart = { onResizeStart(ResizeHandle.TOP) },
-                    onDelta = onResizeDelta,
-                    onEnd = onResizeEnd,
-                    onCancel = onResizeCancel
-                )
-            }
-            if (showBottom) {
-                ResizeDot(
-                    handle = ResizeHandle.BOTTOM,
-                    onTap = { onResizeTap(ResizeHandle.BOTTOM) },
-                    onStart = { onResizeStart(ResizeHandle.BOTTOM) },
-                    onDelta = onResizeDelta,
-                    onEnd = onResizeEnd,
-                    onCancel = onResizeCancel
-                )
-            }
-            if (showStart) {
-                ResizeDot(
-                    handle = ResizeHandle.START,
-                    onTap = { onResizeTap(ResizeHandle.START) },
-                    onStart = { onResizeStart(ResizeHandle.START) },
-                    onDelta = onResizeDelta,
-                    onEnd = onResizeEnd,
-                    onCancel = onResizeCancel
-                )
-            }
-            if (showEnd) {
-                ResizeDot(
-                    handle = ResizeHandle.END,
-                    onTap = { onResizeTap(ResizeHandle.END) },
-                    onStart = { onResizeStart(ResizeHandle.END) },
-                    onDelta = onResizeDelta,
-                    onEnd = onResizeEnd,
-                    onCancel = onResizeCancel
-                )
-            }
         }
+        val canGrowH = entry.size.colSpan == 1 && axis.horizontalTarget?.colSpan == 2
+        val canShrinkH = entry.size.colSpan == 2 && axis.horizontalTarget?.colSpan == 1
+        val canGrowV = entry.size.rowSpan == 1 && axis.verticalTarget?.rowSpan == 2
+        val canShrinkV = entry.size.rowSpan == 2 && axis.verticalTarget?.rowSpan == 1
+
+        val showStart = isEditMode && ((canGrowH && col == 1) || canShrinkH)
+        val showEnd = isEditMode && ((canGrowH && col == 0) || canShrinkH)
+        val showTop = isEditMode && ((canGrowV && row > 0) || canShrinkV)
+        val showBottom = isEditMode && (canGrowV || canShrinkV)
+
+        AnimatedResizeDot(
+            visible = showTop,
+            handle = ResizeHandle.TOP,
+            onTap = { onResizeTap(ResizeHandle.TOP) },
+            onStart = { onResizeStart(ResizeHandle.TOP) },
+            onDelta = onResizeDelta,
+            onEnd = onResizeEnd,
+            onCancel = onResizeCancel
+        )
+        AnimatedResizeDot(
+            visible = showBottom,
+            handle = ResizeHandle.BOTTOM,
+            onTap = { onResizeTap(ResizeHandle.BOTTOM) },
+            onStart = { onResizeStart(ResizeHandle.BOTTOM) },
+            onDelta = onResizeDelta,
+            onEnd = onResizeEnd,
+            onCancel = onResizeCancel
+        )
+        AnimatedResizeDot(
+            visible = showStart,
+            handle = ResizeHandle.START,
+            onTap = { onResizeTap(ResizeHandle.START) },
+            onStart = { onResizeStart(ResizeHandle.START) },
+            onDelta = onResizeDelta,
+            onEnd = onResizeEnd,
+            onCancel = onResizeCancel
+        )
+        AnimatedResizeDot(
+            visible = showEnd,
+            handle = ResizeHandle.END,
+            onTap = { onResizeTap(ResizeHandle.END) },
+            onStart = { onResizeStart(ResizeHandle.END) },
+            onDelta = onResizeDelta,
+            onEnd = onResizeEnd,
+            onCancel = onResizeCancel
+        )
     }
 }
 
-/** 只在编辑态创建无限动画；非编辑态返回常量 0f 的 State，并在 graphicsLayer 内读取，不产生逐帧重组。 */
+@Composable
+private fun BoxScope.AnimatedResizeDot(
+    visible: Boolean,
+    handle: ResizeHandle,
+    onTap: () -> Unit,
+    onStart: () -> Unit,
+    onDelta: (Float) -> Unit,
+    onEnd: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val touchSize = 36.dp
+    val halfTouch = touchSize / 2
+    val horizontal = handle.isHorizontal
+    val growSign = handle.growSign
+    AnimatedVisibility(
+        visible = visible,
+        enter = scaleIn(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        ) + fadeIn(tween(150)),
+        exit = scaleOut(tween(120)) + fadeOut(tween(120)),
+        modifier = Modifier
+            .align(handle.alignment)
+            .offset(
+                x = if (horizontal) halfTouch * growSign else 0.dp,
+                y = if (horizontal) 0.dp else halfTouch * growSign
+            )
+    ) {
+        ResizeDot(
+            handle = handle,
+            onTap = onTap,
+            onStart = onStart,
+            onDelta = onDelta,
+            onEnd = onEnd,
+            onCancel = onCancel
+        )
+    }
+}
+
+/** 只在编辑态创建无限动画；按卡片 id 错开初始相位，并在 graphicsLayer 内读取避免逐帧重组。 */
 @Composable
 private fun rememberJiggleAngle(enabled: Boolean, id: String): State<Float> {
     if (!enabled) return remember { mutableFloatStateOf(0f) }
+    val phaseOffsetMs = remember(id) { abs(id.hashCode()) % 380 }
     val transition = rememberInfiniteTransition(label = "jiggle_$id")
     return transition.animateFloat(
         initialValue = -0.75f,
         targetValue = 0.75f,
-        animationSpec = infiniteRepeatable(animation = tween(190), repeatMode = RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(
+            animation = tween(190),
+            repeatMode = RepeatMode.Reverse,
+            initialStartOffset = StartOffset(phaseOffsetMs)
+        ),
         label = "jiggleAngle"
     )
 }

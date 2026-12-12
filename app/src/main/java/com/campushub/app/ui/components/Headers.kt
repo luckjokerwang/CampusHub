@@ -24,11 +24,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.ui.res.painterResource
 import com.campushub.app.R
 import com.campushub.app.core.plugin.PageAction
+import com.campushub.app.ui.theme.CampusSurfaces.cardDepth
 import com.campushub.app.ui.theme.CampusTheme
+import com.campushub.app.ui.theme.CampusTokens
 
 /**
  * 标签页顶部栏（设计 `.top`，高 62dp）。
@@ -53,18 +55,23 @@ fun CampusTopBar(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (brand) {
-            // 与右侧主题按钮同一套样式：纯色 surface 底 + 圆角方形，没有描边、没有水色底
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .background(palette.surface, RoundedCornerShape(14.dp)),
+                    .size(46.dp)
+                    .cardDepth(CampusTokens.Shapes.small)
+                    .background(palette.surface, CampusTokens.Shapes.small)
+                    .border(
+                        width = 1.dp,
+                        color = palette.line.copy(alpha = CampusTokens.Depth.borderAlpha),
+                        shape = CampusTokens.Shapes.small
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.app_logo),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(38.dp)
                 )
             }
         }
@@ -119,7 +126,7 @@ fun PageHeader(
         if (onBack != null) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(40.dp)
                     .clickableNoIndication(onBack),
                 contentAlignment = Alignment.Center
             ) {
